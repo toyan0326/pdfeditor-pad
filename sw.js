@@ -11,7 +11,7 @@ self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((ks) =
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
   // 「更新する」の取り直し・ほかのサイト・テストのページはそのまま
-  if (e.request.method !== "GET" || e.request.cache === "reload" || u.origin !== location.origin || u.pathname.includes("/test/")) return;
+  if (e.request.method !== "GET" || e.request.cache === "reload" || u.searchParams.has("fresh") || u.origin !== location.origin || u.pathname.includes("/test/")) return;
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((r) => r || fetch(e.request).then((res) => {
     if (res.ok) { const c = res.clone(); caches.open(CACHE).then((k) => k.put(e.request, c)); }
     return res;

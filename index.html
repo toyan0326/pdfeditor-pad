@@ -209,7 +209,7 @@ const toast = (() => { let tm = 0; return (t, ms = 1800) => { const el = $("toas
 // 合言葉(k)が付いていれば、以前のつなぎ方(PC のサーバーに WebSocket)。
 // 無ければ直接つなぐ(WebRTC。PC の QR をカメラで読み、自分の QR を PC のカメラに見せる。rtclink.js)
 const RTC = !TOKEN;
-const PAD_VER = "e83d9d1 (2026-11-27)"; // tools/build-pad.sh が版に置き換える
+const PAD_VER = "53835f8 (2026-11-27)"; // tools/build-pad.sh が版に置き換える
 const PAD_FILES = ["./", "index.html", "rtclink.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 let ws = null, link = null;
 function connect() {
@@ -814,7 +814,9 @@ else {
     btn.disabled = true; btn.textContent = tr("更新しています…");
     try {
       // cache: "reload" は取っておいたものを使わず、GitHub から取り直す
-      const got = await Promise.all(PAD_FILES.map(async (f) => { const r = await fetch(f, { cache: "reload" }); if (!r.ok) throw new Error(f); return [f, r]; }));
+      // iPad の Safari は cache: "reload" でも取っておいたものを返すことがあるので、毎回ちがう印(?fresh=)を付けて取り直す
+      const stamp = Date.now().toString(36);
+      const got = await Promise.all(PAD_FILES.map(async (f) => { const r = await fetch(f + (f.includes("?") ? "&" : "?") + "fresh=" + stamp, { cache: "reload" }); if (!r.ok) throw new Error(f); return [f, r]; }));
       if ("caches" in window) {
         const c = await caches.open("pad");
         for (const [f, r] of got) await c.put(new URL(f, location.href).href, r);
