@@ -166,33 +166,65 @@ const RtcLink = (() => {
   }
 
   // ---------- 送り口(分けて送る・順番を守る・詰まったら待つ) ----------
+  // send(m, opt): opt.kind = "ctl"(既定。小さいもの。行列の先頭側に入れ、絵を追い越す)か "img"(絵)。
+  //   img は opt.key が同じで「まだ 1 片も送っていない」ものが行列にあれば、それを捨てて新しいものに置き換える。
+  //   送り始めた絵は最後まで送る(分けた片が途中で切れないように)。opt.stale() が true を返したら、送る直前に捨てる。
+  // idle(): 行列から絵がなくなる(送り終わる・捨てられる・切れる)のを待つ
   const CHUNK = 16000, HIGH = 1 << 20;
   function channel(dc, onMessage) {
-    let q = [], pumping = false, seq = 0;
+    let q = [], pumping = false, seq = 0, dropped = 0;
+    let waiters = [];
     const parts = new Map();
     dc.bufferedAmountLowThreshold = 256 * 1024;
+    const imgsLeft = () => q.some((x) => x.kind === "img");
+    function wake() { if (!imgsLeft() && waiters.length) { const w = waiters; waiters = []; for (const f of w) f(); } }
     async function pump() {
       if (pumping) return;
       pumping = true;
       try {
         while (q.length && dc.readyState === "open") {
           if (dc.bufferedAmount > HIGH) await new Promise((r) => { const f = () => { dc.removeEventListener("bufferedamountlow", f); r(); }; dc.addEventListener("bufferedamountlow", f); setTimeout(f, 2000); });
-          dc.send(q.shift());
+          if (dc.readyState !== "open") break;
+          const h = q[0];
+          if (h.kind === "img" && h.i === 0 && h.stale) { let st = false; try { st = !!h.stale(); } catch {} if (st) { q.shift(); dropped++; wake(); continue; } }
+          dc.send(h.chunks[h.i++]);
+          if (h.i >= h.chunks.length) { q.shift(); wake(); }
         }
       } catch (e) { console.error(e); }
-      finally { pumping = false; }
+      finally { pumping = false; if (dc.readyState !== "open") { q = []; } wake(); }
     }
-    function send(m) {
+    function send(m, opt) {
+      const kind = opt && opt.kind === "img" ? "img" : "ctl";
       const s = typeof m === "string" ? m : JSON.stringify(m);
       if (dc.readyState !== "open") return false;
-      if (s.length <= CHUNK) q.push(s);
+      let chunks;
+      if (s.length <= CHUNK) chunks = [s];
       else {
         const id = ++seq, n = Math.ceil(s.length / CHUNK);
-        for (let i = 0; i < n; i++) q.push(`\x01${id}|${i}|${n}|${s.slice(i * CHUNK, (i + 1) * CHUNK)}`);
+        chunks = [];
+        for (let i = 0; i < n; i++) chunks.push(`\x01${id}|${i}|${n}|${s.slice(i * CHUNK, (i + 1) * CHUNK)}`);
+      }
+      const item = { kind, key: opt && opt.key, chunks, i: 0, stale: opt && opt.stale };
+      if (kind === "img") {
+        if (item.key != null) {
+          const k = q.findIndex((x) => x.kind === "img" && x.key === item.key && x.i === 0);
+          if (k >= 0) { q.splice(k, 1); dropped++; }
+        }
+        q.push(item);
+      } else {
+        const k = q.findIndex((x) => x.kind === "img");
+        if (k < 0) q.push(item); else q.splice(k, 0, item);
       }
       pump();
       return true;
     }
+    function stats() {
+      let n = 0, bytes = 0;
+      for (const x of q) { n++; for (let j = x.i; j < x.chunks.length; j++) bytes += x.chunks[j].length; }
+      return { queue_n: n, queue_kb: Math.round(bytes / 1024), buffered_kb: Math.round(dc.bufferedAmount / 1024), img_dropped: dropped, imgs: q.filter((x) => x.kind === "img").length };
+    }
+    const idle = () => (imgsLeft() && dc.readyState === "open" ? new Promise((r) => { waiters.push(r); setTimeout(r, 15000); }) : Promise.resolve());
+    dc.addEventListener("close", () => { q = []; wake(); });
     dc.addEventListener("message", (e) => {
       let s = e.data;
       if (typeof s !== "string") return;
@@ -207,7 +239,8 @@ const RtcLink = (() => {
       let m; try { m = JSON.parse(s); } catch { return; }
       onMessage(m);
     });
-    return { send, get open() { return dc.readyState === "open"; }, close() { try { dc.close(); } catch {} } };
+    const queued = (key) => q.some((x) => x.kind === "img" && x.key === key && x.i === 0);
+    return { send, stats, idle, queued, get open() { return dc.readyState === "open"; }, close() { try { dc.close(); } catch {} } };
   }
 
   // ---------- カメラで QR を読む(jsQR が要る) ----------

@@ -23,6 +23,10 @@
   .sep { width:1px; height:28px; background:#555; flex:none; margin:0 2px; }
   .dot { width:10px; height:10px; border-radius:50%; background:#c33; flex:none; }
   .dot.on { background:#3c3; }
+  .dot.on.warn { background:#eb0; }
+  #lag { display:none; flex:none; font-size:12px; color:#eb0; white-space:nowrap; }
+  #lag.on { display:inline; }
+  #follow.sel { box-shadow: inset 0 0 0 3px var(--sel); }
   #pg { min-width:54px; text-align:center; color:var(--sub); flex:none; }
   .tool svg { width:22px; height:22px; vertical-align:middle; }
   #colorbtn { padding:0; width:42px; }
@@ -33,8 +37,8 @@
   #stage img, #stage canvas { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
   #stage img.tile { width:auto; height:auto; }
   #stage img[src=""] { display:none; }
-  #tiles { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
-  #tiles img { position:absolute; display:block; pointer-events:none; }
+  #tiles, #atiles { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
+  #tiles img, #atiles img { position:absolute; display:block; pointer-events:none; }
   /* 線は画面の大きさのキャンバスに、画面の画素の細かさで描く(拡大してもぼけない) */
   #vp > canvas { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
   #hover { position:absolute; border-radius:50%; pointer-events:none; display:none; border:1.5px solid #0009; box-shadow:0 0 0 1px #fff9; z-index:3; }
@@ -78,8 +82,8 @@
 </head>
 <body>
 <div class="bar" id="bar">
-  <span class="dot" id="dot"></span>
-  <button id="prev" aria-label="前のページ">◀</button><span id="pg">– / –</span><button id="next" aria-label="次のページ">▶</button>
+  <span class="dot" id="dot"></span><span id="lag">通信が遅れています</span>
+  <button id="undo" aria-label="元に戻す">↶</button><button id="redo" aria-label="やり直す">↷</button>
   <span class="sep"></span>
   <button class="tool" data-tool="pen" aria-label="ペン"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/></svg></button>
   <button class="tool" data-tool="marker" aria-label="マーカー"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14l6-6 3 3-6 6z"/><path d="M9 14l-2 5h4l1-2"/><path d="M4 21h9" stroke-width="3" opacity=".6"/></svg></button>
@@ -88,13 +92,14 @@
   <button id="colorbtn" aria-label="色"><i></i></button>
   <button class="wd" data-k="0" aria-label="細く"><i></i></button><button class="wd" data-k="1" aria-label="ふつう"><i></i></button><button class="wd" data-k="2" aria-label="太く"><i></i></button>
   <span class="sep"></span>
-  <button id="undo" aria-label="元に戻す">↶</button><button id="redo" aria-label="やり直す">↷</button>
+  <button id="prev" aria-label="前のページ">◀</button><span id="pg">– / –</span><button id="next" aria-label="次のページ">▶</button>
+  <button id="follow" aria-label="PC のページと連動">🔗 連動</button>
   <span class="sep"></span>
   <button id="finger" aria-label="指でも書く">指 ✕</button>
   <button id="fit" aria-label="全体を表示">⤢</button>
   <button id="helpbtn" aria-label="使い方">？</button>
 </div>
-<div id="vp"><div id="stage"><img id="page" src="" alt=""><div id="tiles"></div><img id="tile" class="tile" src="" alt=""><div id="hover"></div></div><canvas id="live"></canvas><canvas id="cur"></canvas></div>
+<div id="vp"><div id="stage"><img id="page" src="" alt=""><div id="tiles"></div><canvas id="annots" width="1" height="1"></canvas><div id="atiles"></div><img id="tile" class="tile" src="" alt=""><div id="hover"></div></div><canvas id="live"></canvas><canvas id="cur"></canvas></div>
 <div id="pal">
   <h4>色</h4><div class="grid" id="presets"></div>
   <h4>最近使った色</h4><div class="grid" id="recent"></div>
@@ -138,6 +143,7 @@ const T = {
   "KaruPDF 手書き": "pdfeditor handwriting", "pdfeditor 手書き": "pdfeditor handwriting",
   "読み込めませんでした。ページを開き直してください": "Could not load. Please reopen the page.", "前のページ": "Previous page", "次のページ": "Next page",
   "ペン": "Pen", "マーカー": "Marker", "消しゴム": "Eraser", "色": "Color", "細く": "Thin", "ふつう": "Medium", "太く": "Thick",
+  "🔗 連動": "🔗 Linked", "🔗 別々": "🔗 Separate", "PC のページと連動": "Follow the PC page", "通信が遅れています": "Connection is slow", "PC でこの PDF が閉じられました": "This PDF was closed on the PC",
   "元に戻す": "Undo", "やり直す": "Redo", "指でも書く": "Draw with a finger too", "全体を表示": "Fit page", "使い方": "How to use",
   "最近使った色": "Recent colors", "そのほかの色": "Other colors", "閉じる": "Close",
   "PC につないでいます…": "Connecting to the PC…", "PC で PDF を開いてください": "Open a PDF on the PC",
@@ -198,6 +204,8 @@ const S = {
   cur: null,         // いま書いている線
   erase: null,       // いま消している道すじ
   connected: false,
+  aver: 0,           // 注釈の層の版
+  follow: (() => { try { return localStorage.getItem("karupdf.padFollow") !== "0"; } catch { return true; } })(),
   lastTool: "pen",
 };
 function savePref() {
@@ -209,12 +217,12 @@ const toast = (() => { let tm = 0; return (t, ms = 1800) => { const el = $("toas
 // 合言葉(k)が付いていれば、以前のつなぎ方(PC のサーバーに WebSocket)。
 // 無ければ直接つなぐ(WebRTC。PC の QR をカメラで読み、自分の QR を PC のカメラに見せる。rtclink.js)
 const RTC = !TOKEN;
-const PAD_VER = "53835f8 (2026-11-27)"; // tools/build-pad.sh が版に置き換える
+const PAD_VER = "ec26837 (2026-12-19)"; // tools/build-pad.sh が版に置き換える
 const PAD_FILES = ["./", "index.html", "rtclink.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 let ws = null, link = null;
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws?k=${encodeURIComponent(TOKEN)}&role=pad`);
-  ws.onopen = () => { S.connected = true; $("dot").classList.add("on"); toast(""); send({ t: "hello", dpr: devicePixelRatio, w: innerWidth, h: innerHeight }); };
+  ws.onopen = () => { S.connected = true; $("dot").classList.add("on"); toast(""); send({ t: "hello", dpr: devicePixelRatio, w: innerWidth, h: innerHeight, follow: S.follow }); };
   ws.onclose = () => {
     S.connected = false; $("dot").classList.remove("on");
     toast("PC につないでいます…", 0);
@@ -355,10 +363,11 @@ function waitChannel(a, learn, byNumber) {
       if (learn) savePair({ fp: learn.fp, ufrag: learn.ufrag, pwd: learn.pwd, lastIp: learn.lastIp || null, at: Date.now() });
       $("pair-num").classList.remove("on");
       link = RtcLink.channel(dc, onMsg);
+      lastPing = 0; pcLag = false;
       S.connected = true; $("dot").classList.add("on");
       $("pair").classList.remove("open");
       toast("つながりました");
-      send({ t: "hello", dpr: devicePixelRatio, w: innerWidth, h: innerHeight });
+      send({ t: "hello", dpr: devicePixelRatio, w: innerWidth, h: innerHeight, follow: S.follow });
     };
     if (dc.readyState === "open") ready(); else dc.addEventListener("open", ready);
     const lost = () => {
@@ -380,13 +389,15 @@ function onMsg(m) {
     $("prev").disabled = m.i <= 0; $("next").disabled = m.i >= m.n - 1;
     const img = $("page");
     const done = new Set(m.done || []);
+    // 層に分けるページ(layers:1)は、注釈の層を別に受ける(annots)。分けないページは注釈の層を空にする
+    if (!m.layers || !same) resetAnnots();
     img.onload = () => {
       // 新しい絵に入った線は、手元の下書きから消す(二重に見えたりちらついたりしないように)。
       // 拡大の升目を描き直している間は、升目が新しくなってから消す(古い升目の下に隠れて一瞬消えないように)
-      const dropDone = () => { if (done.size) { S.live = S.live.filter((s) => !done.has(s.id)); drawLive(); } };
-      if (!same) { clearTile(); dropDone(); }
-      else if (TL.imgs.size) { TL.afterRefresh = dropDone; setTimeout(() => { if (TL.afterRefresh === dropDone) { TL.afterRefresh = null; dropDone(); } }, 2500); requestTile(true); }
-      else { dropDone(); requestTile(true); }
+      const dropD = () => { if (done.size) { S.live = S.live.filter((s) => !done.has(s.id)); drawLive(); } };
+      if (!same) { clearTile(); dropD(); }
+      else if (TL.imgs.size) { TL.afterRefresh = dropD; setTimeout(() => { if (TL.afterRefresh === dropD) { TL.afterRefresh = null; dropD(); } }, 2500); requestTile(true); }
+      else { dropD(); requestTile(true); }
     };
     img.src = m.img;
     if (!same) { S.live = []; layout(true); clearTile(); }
@@ -402,6 +413,14 @@ function onMsg(m) {
       t.style.display = "block";
     };
     t.src = m.img;
+  } else if (m.t === "annots") {
+    onAnnots(m);
+  } else if (m.t === "follow") {
+    S.follow = m.on !== false; saveFollow(); refreshFollow();
+  } else if (m.t === "ping") {
+    lastPing = Date.now(); send({ t: "pong", n: m.n, at: m.at });
+  } else if (m.t === "lag") {
+    pcLag = !!m.on; refreshLag();
   } else if (m.t === "hide") {
     const ids = new Set(m.ids || []);
     S.live = S.live.filter((s) => !ids.has(s.id)); drawLive();
@@ -449,11 +468,19 @@ $("fit").onclick = () => { layout(true); };
 // 拡大したら、見えている所を 512px の升目ごとに PC にくっきり描いてもらう(PC の大きく表示と同じ考え)。
 // 升目は細かさの段(ページの幅 2048・4096・…・32768px)ごとに取っておき、真ん中から順に、動かしている間も頼む。
 // 細かい段が届くまでは、粗い段・ページ全体の絵が見えている
-const TPX = 512, TL = { imgs: new Map(), pend: new Map(), queue: [], tm: 0, afterRefresh: null };
-const tilesEl = $("tiles");
+const TPX = 512;
+// 升目の入れ物: 図面の升目(TL。層に分けないページでは全部入りの絵)と、注釈の層の升目(TA。透明)。
+// 図面の升目は ver が同じ限り使い回す。注釈の升目は注釈を直したとき、その範囲にかかるものだけ捨てる
+const mkGrid = (el, layer) => ({ el, layer, imgs: new Map(), pend: new Map(), queue: [], tm: 0, afterRefresh: null });
+const TL = mkGrid($("tiles"), 1), TA = mkGrid($("atiles"), 2);
+const tok = (G) => S.page ? (G.layer === 2 ? S.page.ver + "a" + S.aver : String(S.page.ver)) : "";
+function clearGrid(G) {
+  for (const [, tm] of G.pend) clearTimeout(tm.tm);
+  G.imgs.clear(); G.pend.clear(); G.queue = []; G.el.innerHTML = "";
+}
 function clearTile() {
   const t = $("tile"); t.style.display = "none"; t.removeAttribute("src");
-  TL.imgs.clear(); TL.pend.clear(); TL.queue = []; tilesEl.innerHTML = "";
+  clearGrid(TL); clearGrid(TA);
 }
 function tileLevel() {
   const need = S.baseW * S.zoom * devicePixelRatio;
@@ -462,13 +489,14 @@ function tileLevel() {
 }
 // 動かしている間も 120ms ごとに頼む(止まるのを待たない)。止めたらすぐ
 function requestTile(now) {
-  if (now) { clearTimeout(TL.tm); TL.tm = 0; planTiles(); return; }
-  if (!TL.tm) TL.tm = setTimeout(() => { TL.tm = 0; planTiles(); }, 120);
+  if (now) { clearTimeout(TL.tm); TL.tm = 0; planTiles(TL); planTiles(TA); return; }
+  if (!TL.tm) TL.tm = setTimeout(() => { TL.tm = 0; planTiles(TL); planTiles(TA); }, 120);
 }
-function planTiles() {
+function planTiles(G) {
   if (!S.page || !S.baseW) return;
+  if (G.layer === 2 && !S.page.layers) { G.queue = []; return; } // 注釈の層がないページ
   const L = tileLevel();
-  if (L <= S.page.w * 1.3) { TL.queue = []; if (TL.afterRefresh) { const f = TL.afterRefresh; TL.afterRefresh = null; f(); } return; } // ページ全体の絵で足りる
+  if (L <= S.page.w * 1.3) { G.queue = []; if (G.afterRefresh) { const f = G.afterRefresh; G.afterRefresh = null; f(); } return; } // ページ全体の絵で足りる
   const LH = L * S.page.h / S.page.w;
   const r = vp.getBoundingClientRect(), Wd = S.baseW * S.zoom, Hd = S.baseH * S.zoom;
   // 見えている所(ページの比率)+ 升目 1 つぶんの余白
@@ -479,56 +507,103 @@ function planTiles() {
   const c0 = Math.floor(x0 * L / TPX), c1 = Math.min(Math.ceil(L / TPX) - 1, Math.floor(x1 * L / TPX));
   const r0 = Math.floor(y0 * LH / TPX), r1 = Math.min(Math.ceil(LH / TPX) - 1, Math.floor(y1 * LH / TPX));
   const cx = ((-S.panX + r.width / 2) / Wd) * L / TPX, cy = ((-S.panY + r.height / 2) / Hd) * LH / TPX;
-  const ver = S.page.ver, list = [];
+  const ver = tok(G), list = [];
   for (let rr = r0; rr <= r1; rr++) for (let cc = c0; cc <= c1; cc++) {
     const cell = `${L}|${cc}|${rr}`, key = `${ver}|${cell}`;
-    const have = TL.imgs.get(cell);
-    if ((have && have.ver === ver) || TL.pend.has(key)) continue;
+    const have = G.imgs.get(cell);
+    if ((have && have.ver === ver) || G.pend.has(key)) continue;
     const w = Math.min(TPX, L - cc * TPX), h = Math.min(TPX, LH - rr * TPX);
     if (w <= 0 || h <= 0) continue;
     list.push({ key, cell, L, d: Math.hypot(cc + 0.5 - cx, rr + 0.5 - cy), rect: [cc * TPX / L, rr * TPX / LH, w / L, h / LH], px: Math.round(w) });
   }
   list.sort((a, b) => a.d - b.d);
-  TL.queue = list;
+  G.queue = list;
   // 前の段・前の絵に頼んだぶんは待たない(届けば使う。頼める数を今の段に空ける)
-  for (const [k, tm] of [...TL.pend]) if (!k.startsWith(`${ver}|${L}|`)) { clearTimeout(tm); TL.pend.delete(k); }
-  if (!list.length && TL.afterRefresh && ![...TL.pend.keys()].some((k) => k.startsWith(ver + "|"))) { const f = TL.afterRefresh; TL.afterRefresh = null; f(); }
-  pumpTiles();
-  trimTiles(L);
+  for (const [k, p] of [...G.pend]) if (!k.startsWith(`${ver}|${L}|`)) { clearTimeout(p.tm); G.pend.delete(k); }
+  if (!list.length && G.afterRefresh && ![...G.pend.keys()].some((k) => k.startsWith(ver + "|"))) { const f = G.afterRefresh; G.afterRefresh = null; f(); }
+  pumpTiles(G);
+  trimTiles(G, L);
 }
-function pumpTiles() {
-  while (TL.pend.size < 4 && TL.queue.length) {
-    const q = TL.queue.shift();
-    if (TL.pend.has(q.key)) continue;
-    TL.pend.set(q.key, setTimeout(() => { TL.pend.delete(q.key); pumpTiles(); }, 10000));
-    send({ t: "view", grid: 1, rect: q.rect, px: q.px, W: q.L, ver: S.page.ver, k: q.key });
+// 頼んでから 10 秒たっても来ないものは、頼み直さず待ち続ける(late)。頼める数(4 件)には数えない
+function pumpTiles(G) {
+  const live = () => [...G.pend.values()].filter((p) => !p.late).length;
+  while (live() < 4 && G.queue.length) {
+    const q = G.queue.shift();
+    if (G.pend.has(q.key)) continue;
+    const p = { late: false, tm: 0 };
+    p.tm = setTimeout(() => { p.late = true; pumpTiles(G); }, 10000);
+    G.pend.set(q.key, p);
+    send({ t: "view", grid: 1, layer: G.layer === 2 ? 2 : undefined, rect: q.rect, px: q.px, W: q.L, ver: S.page.ver, aver: S.aver, k: q.key });
   }
 }
 function gotTile(m) {
-  const tm = TL.pend.get(m.k); if (tm) { clearTimeout(tm); TL.pend.delete(m.k); }
-  if (S.page && m.ver === S.page.ver && m.img) {
-    const cell = m.k.slice(m.k.indexOf("|") + 1), L = +cell.split("|")[0];
+  const G = m.layer === 2 ? TA : TL;
+  const p = G.pend.get(m.k); if (p) { clearTimeout(p.tm); G.pend.delete(m.k); }
+  if (S.page && m.ver === S.page.ver && m.img && (G === TL || m.aver === S.aver)) {
+    const ver = tok(G), cell = m.k.slice(m.k.indexOf("|") + 1), L = +cell.split("|")[0];
     const im = new Image();
     im.onload = () => {
-      if (!S.page || m.ver !== S.page.ver) return;
+      if (!S.page || m.ver !== S.page.ver || (G === TA && m.aver !== S.aver)) return;
       Object.assign(im.style, { left: m.rect[0] * 100 + "%", top: m.rect[1] * 100 + "%", width: m.rect[2] * 100 + "%", height: m.rect[3] * 100 + "%", zIndex: String(Math.log2(L)) });
-      const old = TL.imgs.get(cell); if (old) old.el.remove();
-      TL.imgs.set(cell, { el: im, ver: m.ver, L });
-      tilesEl.appendChild(im);
+      const old = G.imgs.get(cell); if (old) old.el.remove();
+      G.imgs.set(cell, { el: im, ver, L });
+      G.el.appendChild(im);
       // 描き直した升目がそろったら、PC の絵に入った手元の線を消す
-      if (TL.afterRefresh && !TL.queue.length && ![...TL.pend.keys()].some((k) => k.startsWith(m.ver + "|"))) { const f = TL.afterRefresh; TL.afterRefresh = null; f(); }
+      if (G.afterRefresh && !G.queue.length && ![...G.pend.keys()].some((k) => k.startsWith(ver + "|"))) { const f = G.afterRefresh; G.afterRefresh = null; f(); }
     };
     im.src = m.img;
   }
-  pumpTiles();
+  pumpTiles(G);
+}
+// 注釈を直したら、その範囲にかかる注釈の升目だけ捨てる(rect 無しは全部)。頼んでいたぶんは、版がちがうので待たない
+function dropAnnotTiles(rect) {
+  for (const [, p] of TA.pend) clearTimeout(p.tm);
+  TA.pend.clear(); TA.queue = [];
+  if (!rect || !S.page) { clearGrid(TA); return; }
+  for (const [cell, t] of [...TA.imgs]) {
+    const [L, cc, rr] = cell.split("|").map(Number), LH = L * S.page.h / S.page.w;
+    const c = [cc * TPX / L, rr * TPX / LH, (cc + 1) * TPX / L, (rr + 1) * TPX / LH];
+    if (c[0] < rect[0] + rect[2] && c[2] > rect[0] && c[1] < rect[1] + rect[3] && c[3] > rect[1]) { t.el.remove(); TA.imgs.delete(cell); }
+  }
 }
 // 升目が多すぎたら、今の段から遠い段・古い絵から捨てる
-function trimTiles(L) {
-  if (TL.imgs.size <= 320) return;
-  const ver = S.page && S.page.ver;
-  const arr = [...TL.imgs.entries()].sort((a, b) => ((b[1].ver !== ver) - (a[1].ver !== ver)) || (Math.abs(Math.log2(b[1].L / L)) - Math.abs(Math.log2(a[1].L / L))));
-  for (const [cell, t] of arr.slice(0, TL.imgs.size - 320)) { t.el.remove(); TL.imgs.delete(cell); }
+function trimTiles(G, L) {
+  if (G.imgs.size <= 320) return;
+  const ver = tok(G);
+  const arr = [...G.imgs.entries()].sort((a, b) => ((b[1].ver !== ver) - (a[1].ver !== ver)) || (Math.abs(Math.log2(b[1].L / L)) - Math.abs(Math.log2(a[1].L / L))));
+  for (const [cell, t] of arr.slice(0, G.imgs.size - 320)) { t.el.remove(); G.imgs.delete(cell); }
 }
+
+// ---------- 注釈の層(透明な PNG。ページ全体を 1 枚の canvas に持ち、直った範囲だけ描き直す) ----------
+const acv = $("annots"), actx = acv.getContext("2d");
+let annotChain = Promise.resolve();
+function resetAnnots() { acv.width = acv.height = 1; acv._ready = false; clearGrid(TA); }
+function dropDone(ids) {
+  const s = new Set(ids || []);
+  if (s.size && S.live.some((x) => s.has(x.id))) { S.live = S.live.filter((x) => !s.has(x.id)); drawLive(); }
+}
+async function applyAnnots(m) {
+  if (!S.page || !S.page.layers) return;
+  if (m.img) {
+    const pg = S.page; // decode の間にページが替わったら描かない
+    const im = new Image(); im.src = m.img;
+    try { await im.decode(); } catch { return; }
+    if (S.page !== pg) return;
+    if (!m.rect) {
+      acv.width = im.naturalWidth; acv.height = im.naturalHeight; // 大きさを入れると同時に消える
+      actx.drawImage(im, 0, 0); acv._ready = true;
+      S.aver = m.aver; dropAnnotTiles(null);
+    } else if (acv._ready) {
+      const W = acv.width, H = acv.height;
+      const x = Math.round(m.rect[0] * W), y = Math.round(m.rect[1] * H), w = Math.round(m.rect[2] * W), h = Math.round(m.rect[3] * H);
+      actx.clearRect(x, y, w, h); actx.drawImage(im, x, y);
+      S.aver = m.aver; dropAnnotTiles(m.rect);
+    } else return;
+    requestTile(true);
+  } else if (m.aver != null) S.aver = Math.max(S.aver || 0, m.aver);
+  dropDone(m.done);
+}
+const onAnnots = (m) => { annotChain = annotChain.then(() => applyAnnots(m)).catch((e) => console.warn(e)); };
 
 // ---------- 線を描く(PC と同じ太さの式) ----------
 // 太さは一定(PC に入る線と同じ。筆圧では変えない)
@@ -591,6 +666,17 @@ function setTool(t, from = "button") {
 document.querySelectorAll(".tool").forEach((b) => (b.onclick = () => setTool(b.dataset.tool)));
 document.querySelectorAll(".wd").forEach((b) => (b.onclick = () => { S.wk[S.tool] = +b.dataset.k; refreshBar(); savePref(); }));
 $("finger").onclick = () => { S.fingerDraw = !S.fingerDraw; refreshBar(); };
+// ---- 連動 / 別々、通信の遅れの表示 ----
+let lastPing = 0, pcLag = false;
+const saveFollow = () => { try { localStorage.setItem("karupdf.padFollow", S.follow ? "1" : "0"); } catch {} };
+function refreshFollow() { const b = $("follow"); b.textContent = tr(S.follow ? "🔗 連動" : "🔗 別々"); b.classList.toggle("sel", !S.follow); }
+function refreshLag() {
+  const on = S.connected && (pcLag || (lastPing && Date.now() - lastPing > 6000));
+  $("dot").classList.toggle("warn", !!on); $("lag").classList.toggle("on", !!on); $("lag").textContent = tr("通信が遅れています");
+}
+setInterval(refreshLag, 2000);
+$("follow").onclick = () => { S.follow = !S.follow; saveFollow(); refreshFollow(); send({ t: "follow", on: S.follow }); };
+refreshFollow();
 $("undo").onclick = () => send({ t: "undo" });
 $("redo").onclick = () => send({ t: "redo" });
 $("prev").onclick = () => S.page && send({ t: "goto", i: S.page.i - 1 });
