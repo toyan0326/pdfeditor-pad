@@ -33,14 +33,15 @@
   #colorbtn i, .sw i { display:inline-block; width:24px; height:24px; border-radius:50%; vertical-align:middle; box-shadow: 0 0 0 2px #fff8; }
   .wd i { display:inline-block; background:#ddd; border-radius:50%; vertical-align:middle; }
   #vp { position:fixed; left:0; right:0; bottom:0; top: calc(54px + env(safe-area-inset-top)); overflow:hidden; touch-action:none; }
-  #stage { position:absolute; left:0; top:0; transform-origin:0 0; background:#fff; box-shadow:0 2px 14px #0008; }
+  /* #stage はページ全体の粗い絵だけ。will-change で 1 枚の層にし、動かす間は iPad が描き直さずに動かす。
+     くっきりした絵は、上に重ねる #view(画面より少し大きい canvas)に描く */
+  #stage { position:absolute; left:0; top:0; transform-origin:0 0; will-change:transform; background:#fff; box-shadow:0 2px 14px #0008; }
   #stage img, #stage canvas { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
   #stage img.tile { width:auto; height:auto; }
   #stage img[src=""] { display:none; }
-  #tiles { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
-  #tiles img { position:absolute; display:block; pointer-events:none; }
   /* 線は画面の大きさのキャンバスに、画面の画素の細かさで描く(拡大してもぼけない) */
   #vp > canvas { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
+  #vp > #view { width:auto; height:auto; transform-origin:0 0; will-change:transform; }
   #hover { position:absolute; border-radius:50%; pointer-events:none; display:none; border:1.5px solid #0009; box-shadow:0 0 0 1px #fff9; z-index:3; }
   #pal { position:fixed; z-index:9; top: calc(60px + env(safe-area-inset-top)); left:50%; transform:translateX(-50%); background:#2a2c31; border-radius:14px;
     padding:12px; box-shadow:0 8px 30px #000a; display:none; width:min(92vw, 420px); }
@@ -52,7 +53,7 @@
   .sw i { width:28px; height:28px; }
   #custom { width:100%; height:44px; border:0; border-radius:10px; background:var(--btn); padding:4px; }
   #toast { position:fixed; left:50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%); background:#000c; color:#fff;
-    padding:9px 16px; border-radius:10px; display:none; z-index:10; max-width:90vw; text-align:center; }
+    padding:9px 16px; border-radius:10px; display:none; z-index:40; max-width:90vw; text-align:center; }
   #help { position:fixed; inset:0; z-index:20; background:#000b; display:none; align-items:center; justify-content:center; }
   #help.open { display:flex; }
   #help div { background:#2a2c31; border-radius:14px; padding:18px 22px; max-width:520px; line-height:1.7; }
@@ -99,7 +100,7 @@
   <button id="fit" aria-label="全体を表示">⤢</button>
   <button id="helpbtn" aria-label="使い方">？</button>
 </div>
-<div id="vp"><div id="stage"><img id="page" src="" alt=""><div id="tiles"></div><img id="tile" class="tile" src="" alt=""><div id="hover"></div></div><canvas id="ann"></canvas><canvas id="live"></canvas><canvas id="cur"></canvas></div>
+<div id="vp"><div id="stage"><img id="page" src="" alt=""><img id="tile" class="tile" src="" alt=""></div><canvas id="view"></canvas><canvas id="live"></canvas><canvas id="cur"></canvas><div id="hover"></div></div>
 <div id="pal">
   <h4>色</h4><div class="grid" id="presets"></div>
   <h4>最近使った色</h4><div class="grid" id="recent"></div>
@@ -217,7 +218,7 @@ const toast = (() => { let tm = 0; return (t, ms = 1800) => { const el = $("toas
 // 合言葉(k)が付いていれば、以前のつなぎ方(PC のサーバーに WebSocket)。
 // 無ければ直接つなぐ(WebRTC。PC の QR をカメラで読み、自分の QR を PC のカメラに見せる。rtclink.js)
 const RTC = !TOKEN;
-const PAD_VER = "abfdd99 (2026-12-25)"; // tools/build-pad.sh が版に置き換える
+const PAD_VER = "783f316 (2026-12-25)"; // tools/build-pad.sh が版に置き換える
 const PAD_FILES = ["./", "index.html", "rtclink.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 let ws = null, link = null;
 function connect() {
@@ -394,6 +395,7 @@ function onMsg(m) {
     img.onload = () => {
       // 新しい絵に入った線は、手元の下書きから消す(二重に見えたりちらついたりしないように)。
       // 拡大の升目を描き直している間は、升目が新しくなってから消す(古い升目の下に隠れて一瞬消えないように)
+      paintNow();
       const dropD = () => { if (done.size) { S.live = S.live.filter((s) => !done.has(s.id)); drawLive(); } };
       if (!same) { clearTile(); dropD(); }
       else if (TL.imgs.size) { TL.afterRefresh = dropD; setTimeout(() => { if (TL.afterRefresh === dropD) { TL.afterRefresh = null; dropD(); } }, 2500); requestTile(true); }
@@ -410,7 +412,7 @@ function onMsg(m) {
     t.onload = () => {
       t.style.left = m.rect[0] * S.baseW + "px"; t.style.top = m.rect[1] * S.baseH + "px";
       t.style.width = m.rect[2] * S.baseW + "px"; t.style.height = m.rect[3] * S.baseH + "px";
-      t.style.display = "block";
+      t.style.display = "block"; oldTile = m.rect; paintSoon();
     };
     t.src = m.img;
   } else if (m.t === "annots") {
@@ -436,7 +438,7 @@ const vp = $("vp"), stage = $("stage"), live = $("live"), cur = $("cur");
 // desynchronized: 画面の更新を待たずに描く(対応していれば遅れが減る)
 const lg = live.getContext("2d", { desynchronized: true }) || live.getContext("2d");
 const cg = cur.getContext("2d", { desynchronized: true }) || cur.getContext("2d");
-const ann = $("ann"), ag = ann.getContext("2d"); // 注釈の層(drawAnn)
+const cv = $("view"), vg = cv.getContext("2d"); // 図面と注釈(paint)
 function layout(reset) {
   if (!S.page) return;
   const r = vp.getBoundingClientRect();
@@ -448,16 +450,20 @@ function layout(reset) {
 }
 function applyView() {
   stage.style.transform = `translate(${S.panX}px, ${S.panY}px) scale(${S.zoom})`;
+  moveView();
   // 線は画面の大きさのキャンバスに描き直す(拡大しても画面の画素の細かさ)
-  drawAnnSoon(); drawLive(); drawCur();
+  drawLive(); if (S.cur || S.erase) drawCur();
   requestTile();
 }
 // 線を描くキャンバスは画面の大きさ(画面の画素の細かさ)。拡大・ずらしのたびに描き直す
 function sizeCanvases() {
   const r = vp.getBoundingClientRect(), k = devicePixelRatio || 1;
   const w = Math.max(1, Math.round(r.width * k)), h = Math.max(1, Math.round(r.height * k));
-  for (const c of [live, cur, ann]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  drawAnn(); drawLive(); drawCur();
+  for (const c of [live, cur]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const mx = Math.round(w * MARGIN), my = Math.round(h * MARGIN);
+  if (cv.width !== w + 2 * mx || cv.height !== h + 2 * my) { cv.width = w + 2 * mx; cv.height = h + 2 * my; cv.style.width = cv.width / k + "px"; cv.style.height = cv.height / k + "px"; }
+  VW.mx = mx; VW.my = my;
+  paintNow(); drawLive(); drawCur();
 }
 addEventListener("resize", () => layout(false));
 const toPage = (e) => {
@@ -472,16 +478,18 @@ $("fit").onclick = () => { layout(true); };
 const TPX = 512;
 // 升目の入れ物: 図面の升目(TL。層に分けないページでは全部入りの絵)と、注釈の層の升目(TA。透明)。
 // 図面の升目は ver が同じ限り使い回す。注釈の升目は注釈を直したとき、その範囲にかかるものだけ捨てる
-const mkGrid = (el, layer) => ({ el, layer, imgs: new Map(), pend: new Map(), queue: [], tm: 0, afterRefresh: null });
-const TL = mkGrid($("tiles"), 1), TA = mkGrid(document.createElement("div"), 2); // 注釈の升目は画面に置かず、drawAnn が描く
+const mkGrid = (layer) => ({ layer, imgs: new Map(), pend: new Map(), queue: [], tm: 0, afterRefresh: null });
+// どちらも画面には置かず、paint が #view に描く。imgs の中身は { bmp(ImageBitmap か img。何も無い注釈の升目は null), ver, L, rect }
+const TL = mkGrid(1), TA = mkGrid(2);
+const freeTile = (t) => { if (t && t.bmp && t.bmp.close) t.bmp.close(); };
 const tok = (G) => S.page ? (G.layer === 2 ? S.page.ver + "a" + S.aver : String(S.page.ver)) : "";
 function clearGrid(G) {
   for (const [, tm] of G.pend) clearTimeout(tm.tm);
-  G.imgs.clear(); G.pend.clear(); G.queue = []; G.el.innerHTML = "";
-  if (G.layer === 2) drawAnnSoon();
+  for (const t of G.imgs.values()) freeTile(t);
+  G.imgs.clear(); G.pend.clear(); G.queue = []; paintSoon();
 }
 function clearTile() {
-  const t = $("tile"); t.style.display = "none"; t.removeAttribute("src");
+  const t = $("tile"); t.style.display = "none"; t.removeAttribute("src"); oldTile = null;
   clearGrid(TL); clearGrid(TA);
 }
 function tileLevel() {
@@ -543,18 +551,16 @@ function gotTile(m) {
   const p = G.pend.get(m.k); if (p) { clearTimeout(p.tm); G.pend.delete(m.k); }
   if (S.page && m.ver === S.page.ver && m.img && (G === TL || m.aver === S.aver)) {
     const ver = tok(G), cell = m.k.slice(m.k.indexOf("|") + 1), L = +cell.split("|")[0];
-    const im = new Image();
-    im.onload = () => {
-      if (!S.page || m.ver !== S.page.ver || (G === TA && m.aver !== S.aver)) return;
-      Object.assign(im.style, { left: m.rect[0] * 100 + "%", top: m.rect[1] * 100 + "%", width: m.rect[2] * 100 + "%", height: m.rect[3] * 100 + "%", zIndex: String(Math.log2(L)) });
-      const old = G.imgs.get(cell); if (old) old.el.remove();
-      G.imgs.set(cell, { el: im, ver, L, rect: m.rect });
-      G.el.appendChild(im);
-      if (G === TA) drawAnnSoon();
+    const seq = G.seq = (G.seq || 0) + 1;
+    decodeTile(m.img, G === TA).then((bmp) => {
+      const old = G.imgs.get(cell);
+      if (!S.page || m.ver !== S.page.ver || (G === TA && m.aver !== S.aver) || (old && old.seq > seq)) { freeTile({ bmp }); return; }
+      freeTile(old);
+      G.imgs.set(cell, { bmp, ver, L, rect: m.rect, seq });
+      paintCellSoon(cell);
       // 描き直した升目がそろったら、PC の絵に入った手元の線を消す
-      if (G.afterRefresh && !G.queue.length && ![...G.pend.keys()].some((k) => k.startsWith(ver + "|"))) { const f = G.afterRefresh; G.afterRefresh = null; f(); }
-    };
-    im.src = m.img;
+      if (G.afterRefresh && !G.queue.length && ![...G.pend.keys()].some((k) => k.startsWith(ver + "|"))) { paintNow(); const f = G.afterRefresh; G.afterRefresh = null; f(); }
+    }).catch((e) => console.warn(e));
   }
   pumpTiles(G);
 }
@@ -566,49 +572,138 @@ function dropAnnotTiles(rect) {
   for (const [cell, t] of [...TA.imgs]) {
     const [L, cc, rr] = cell.split("|").map(Number), LH = L * S.page.h / S.page.w;
     const c = [cc * TPX / L, rr * TPX / LH, (cc + 1) * TPX / L, (rr + 1) * TPX / LH];
-    if (c[0] < rect[0] + rect[2] && c[2] > rect[0] && c[1] < rect[1] + rect[3] && c[3] > rect[1]) { t.el.remove(); TA.imgs.delete(cell); }
+    if (c[0] < rect[0] + rect[2] && c[2] > rect[0] && c[1] < rect[1] + rect[3] && c[3] > rect[1]) { freeTile(t); TA.imgs.delete(cell); }
   }
-  drawAnnSoon();
 }
 // 升目が多すぎたら、今の段から遠い段・古い絵から捨てる
+const KEEP = 200; // 1 枚 1MB ほど(iPad のメモリ)
 function trimTiles(G, L) {
-  if (G.imgs.size <= 320) return;
+  if (G.imgs.size <= KEEP) return;
   const ver = tok(G);
   const arr = [...G.imgs.entries()].sort((a, b) => ((b[1].ver !== ver) - (a[1].ver !== ver)) || (Math.abs(Math.log2(b[1].L / L)) - Math.abs(Math.log2(a[1].L / L))));
-  for (const [cell, t] of arr.slice(0, G.imgs.size - 320)) { t.el.remove(); G.imgs.delete(cell); }
+  for (const [cell, t] of arr.slice(0, G.imgs.size - KEEP)) { freeTile(t); G.imgs.delete(cell); }
+}
+
+// 升目の絵を開く。注釈の升目はほとんどが何も無い透明なので、そのときは null(持たない・描かない)
+const probe = document.createElement("canvas"); probe.width = probe.height = TPX;
+const pg2 = probe.getContext("2d", { willReadFrequently: true });
+async function decodeTile(url, annot) {
+  let bmp;
+  if (window.createImageBitmap) { try { bmp = await createImageBitmap(await (await fetch(url)).blob()); } catch {} }
+  if (!bmp) { bmp = new Image(); bmp.src = url; await bmp.decode(); }
+  if (annot && url.length < 8192) {
+    pg2.clearRect(0, 0, TPX, TPX); pg2.drawImage(bmp, 0, 0);
+    const d = new Uint32Array(pg2.getImageData(0, 0, TPX, TPX).data.buffer);
+    let any = false; for (let i = 0; i < d.length; i++) if (d[i]) { any = true; break; }
+    if (!any) { freeTile({ bmp }); return null; }
+  }
+  return bmp;
+}
+
+// ---------- 画面の絵(#view)。図面と注釈を、いまの表示の細かさで 1 枚に描く ----------
+// 升目を #stage(transform で拡大する所)に並べると、動かすたびに iPad が全部を描き直して重い(縮小後も細かい段が残る)。
+// 層にすると今度は拡大前の細かさで引き伸ばされて粗い(webkit.org/b/27684)。そこで canvas に描いておき、
+// 動かしている間は canvas ごと動かし(moveView)、止まったとき・はみ出したときだけ描き直す(paintNow)
+const MARGIN = 0.12;           // 画面の外にも描いておく幅(動かしたとき端が欠けないように)
+const VW = { on: false, panX: 0, panY: 0, zoom: 1, L: 0, cells: false, mx: 0, my: 0, at: 0, n: 0 }; // 最後に描いたときの表示
+let oldTile = null, paintRaf = 0, paintTm = 0;
+const dirty = new Set();
+function moveView() {
+  if (!VW.on) { paintSoon(); return; }
+  const k = devicePixelRatio || 1, q = S.zoom / VW.zoom, x = S.panX - VW.panX * q, y = S.panY - VW.panY * q;
+  const mx = VW.mx / k, my = VW.my / k;
+  cv.style.transform = `translate(${x - mx * q}px, ${y - my * q}px) scale(${q})`;
+  if (q === 1 && !x && !y) return;
+  clearTimeout(paintTm);
+  const r = vp.clientWidth, h = vp.clientHeight;
+  // 描いてある所からはみ出した・大きく拡大縮小したら、動かしている間でも描き直す(続けては描かない)
+  const out = x - mx * q > 0 || y - my * q > 0 || x + (r + mx) * q < r || y + (h + my) * q < h || q > 1.5;
+  if (out && performance.now() - VW.at > 200) paintSoon();
+  else paintTm = setTimeout(paintSoon, 100);
+}
+function paintSoon() { if (!paintRaf) paintRaf = requestAnimationFrame(() => { paintRaf = 0; paintNow(); }); }
+let cellRaf = 0;
+function paintCellSoon(cell) {
+  dirty.add(cell);
+  if (!cellRaf) cellRaf = requestAnimationFrame(() => {
+    cellRaf = 0;
+    if (!S.page) { dirty.clear(); return; }
+    if (VW.on && VW.cells) for (const c of dirty) {
+      const [L, cc, rr] = c.split("|").map(Number);
+      if (L === VW.L) paintCell(cc, rr);
+      // 粗い段が後から届いたら、その下の、まだ細かい絵の無い所に使う(次に描くとき)
+      else if (L < VW.L) { clearTimeout(paintTm); paintTm = setTimeout(paintSoon, 100); }
+    }
+    dirty.clear();
+  });
+}
+// ページの比率の範囲 → canvas の画素(最後に描いたときの表示で)
+function box(rect) {
+  const k = devicePixelRatio || 1, W = S.baseW * VW.zoom * k, H = S.baseH * VW.zoom * k, X = VW.panX * k + VW.mx, Y = VW.panY * k + VW.my;
+  return [Math.round(X + rect[0] * W), Math.round(Y + rect[1] * H), Math.round(X + (rect[0] + rect[2]) * W), Math.round(Y + (rect[1] + rect[3]) * H)];
+}
+// src(ページの比率で from の範囲の絵)のうち rect の所を描く
+function blit(src, sw, sh, from, rect) {
+  const [ax, ay, bx, by] = box(rect);
+  if (bx <= ax || by <= ay) return;
+  const x = (rect[0] - from[0]) / from[2] * sw, y = (rect[1] - from[1]) / from[3] * sh, w = rect[2] / from[2] * sw, h = rect[3] / from[3] * sh;
+  if (w > 0 && h > 0) vg.drawImage(src, x, y, Math.min(w, sw - x), Math.min(h, sh - y), ax, ay, bx - ax, by - ay);
+}
+const FULL = [0, 0, 1, 1];
+function paintBase(rect) { const im = $("page"); if (im.complete && im.naturalWidth) blit(im, im.naturalWidth, im.naturalHeight, FULL, rect); }
+function paintAnnots(rect) { if (S.page.layers && acv._ready) blit(acv, acv.width, acv.height, FULL, rect); }
+// 1 つの升目の絵: その段の升目。無ければ 1 つずつ粗い段の升目の一部。それも無ければページ全体の絵
+function paintFrom(G, L, cc, rr, rect, whole) {
+  for (; L >= 2048; L /= 2, cc >>= 1, rr >>= 1) {
+    const t = G.imgs.get(`${L}|${cc}|${rr}`);
+    if (!t) continue;
+    if (t.bmp) blit(t.bmp, t.bmp.naturalWidth || t.bmp.width, t.bmp.naturalHeight || t.bmp.height, t.rect, rect);
+    return;
+  }
+  whole(rect);
+}
+function paintCell(cc, rr) {
+  const L = VW.L, LH = L * S.page.h / S.page.w;
+  const w = Math.min(TPX, L - cc * TPX), h = Math.min(TPX, LH - rr * TPX);
+  if (w <= 0 || h <= 0) return;
+  const rect = [cc * TPX / L, rr * TPX / LH, w / L, h / LH], b = box(rect);
+  if (b[2] <= 0 || b[3] <= 0 || b[0] >= cv.width || b[1] >= cv.height) return;
+  vg.fillStyle = "#fff"; vg.fillRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+  paintFrom(TL, L, cc, rr, rect, paintBase);
+  if (S.page.layers) paintFrom(TA, L, cc, rr, rect, paintAnnots);
+}
+function paintNow() {
+  if (paintRaf) { cancelAnimationFrame(paintRaf); paintRaf = 0; }
+  clearTimeout(paintTm); dirty.clear();
+  vg.setTransform(1, 0, 0, 1, 0, 0);
+  vg.clearRect(0, 0, cv.width, cv.height);
+  Object.assign(VW, { on: false, panX: S.panX, panY: S.panY, zoom: S.zoom, at: performance.now(), n: VW.n + 1 });
+  if (!S.page || !S.baseW) return;
+  VW.on = true; VW.L = tileLevel(); VW.cells = VW.L > S.page.w * 1.3;
+  vg.imageSmoothingQuality = "medium";
+  const k = devicePixelRatio || 1, W = S.baseW * S.zoom * k, H = S.baseH * S.zoom * k, X = S.panX * k + VW.mx, Y = S.panY * k + VW.my;
+  const x0 = Math.max(0, -X / W), y0 = Math.max(0, -Y / H), x1 = Math.min(1, (cv.width - X) / W), y1 = Math.min(1, (cv.height - Y) / H);
+  if (x1 > x0 && y1 > y0) {
+    if (VW.cells) {
+      const L = VW.L, LH = L * S.page.h / S.page.w;
+      for (let rr = Math.floor(y0 * LH / TPX); rr * TPX < y1 * LH; rr++) for (let cc = Math.floor(x0 * L / TPX); cc * TPX < x1 * L; cc++) paintCell(cc, rr);
+    } else {
+      const rect = [x0, y0, x1 - x0, y1 - y0], b = box(rect);
+      vg.fillStyle = "#fff"; vg.fillRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+      paintBase(rect); paintAnnots(rect);
+    }
+    if (oldTile) { const t = $("tile"); if (t.complete && t.naturalWidth) blit(t, t.naturalWidth, t.naturalHeight, oldTile, oldTile); }
+  }
+  moveView();
 }
 
 // ---------- 注釈の層(透明な PNG。ページ全体を 1 枚の canvas に持ち、直った範囲だけ描き直す) ----------
-// この canvas は画面に置かない。#stage(transform で拡大する所)の中に canvas を置くと、iPad の Safari は
-// 重なる図面の升目まで拡大前の細かさで絵にしてから引き伸ばし、粗く見える(webkit.org/b/27684)。
-// 見せるのは、線と同じ画面の大きさの canvas(#ann)に描いたもの
+// この canvas は画面に置かない(paint が #view に描く)
 const acv = document.createElement("canvas"), actx = acv.getContext("2d");
 acv.width = acv.height = 1;
-let annRaf = 0;
-function drawAnnSoon() { if (!annRaf) annRaf = requestAnimationFrame(drawAnn); }
-function drawAnn() {
-  if (annRaf) { cancelAnimationFrame(annRaf); annRaf = 0; }
-  ag.setTransform(1, 0, 0, 1, 0, 0);
-  ag.clearRect(0, 0, ann.width, ann.height);
-  if (!S.page || !S.page.layers || !acv._ready) return;
-  const k = devicePixelRatio || 1, W = S.baseW * S.zoom * k, H = S.baseH * S.zoom * k, X = S.panX * k, Y = S.panY * k;
-  // 全体の絵は見えている所だけ
-  const x0 = Math.max(0, -X / W), y0 = Math.max(0, -Y / H), x1 = Math.min(1, (ann.width - X) / W), y1 = Math.min(1, (ann.height - Y) / H);
-  if (x1 <= x0 || y1 <= y0) return;
-  ag.drawImage(acv, x0 * acv.width, y0 * acv.height, (x1 - x0) * acv.width, (y1 - y0) * acv.height, X + x0 * W, Y + y0 * H, (x1 - x0) * W, (y1 - y0) * H);
-  // その上に升目を粗い段から。下の粗い絵は消してから描く(透明なので、残すと線の縁がにじむ)
-  const L = tileLevel();
-  const list = [...TA.imgs.values()].filter((t) => t.L <= L && t.rect[0] < x1 && t.rect[0] + t.rect[2] > x0 && t.rect[1] < y1 && t.rect[1] + t.rect[3] > y0).sort((a, b) => a.L - b.L);
-  for (const t of list) {
-    const [rx, ry, rw, rh] = t.rect;
-    const ax = Math.round(X + rx * W), ay = Math.round(Y + ry * H), bx = Math.round(X + (rx + rw) * W), by = Math.round(Y + (ry + rh) * H);
-    if (bx <= ax || by <= ay) continue;
-    ag.clearRect(ax, ay, bx - ax, by - ay);
-    ag.drawImage(t.el, ax, ay, bx - ax, by - ay);
-  }
-}
+
 let annotChain = Promise.resolve();
-function resetAnnots() { acv.width = acv.height = 1; acv._ready = false; clearGrid(TA); }
+function resetAnnots() { paintSoon(); acv.width = acv.height = 1; acv._ready = false; clearGrid(TA); }
 function dropDone(ids) {
   const s = new Set(ids || []);
   if (s.size && S.live.some((x) => s.has(x.id))) { S.live = S.live.filter((x) => !s.has(x.id)); drawLive(); }
@@ -630,7 +725,7 @@ async function applyAnnots(m) {
       actx.clearRect(x, y, w, h); actx.drawImage(im, x, y);
       S.aver = m.aver; dropAnnotTiles(m.rect);
     } else return;
-    drawAnn(); // 手元の線を外す(dropDone)前に、同じ回で描く
+    paintNow(); // 手元の線を外す(dropDone)前に、同じ回で描く
     requestTile(true);
   } else if (m.aver != null) S.aver = Math.max(S.aver || 0, m.aver);
   dropDone(m.done);
@@ -656,7 +751,8 @@ function drawStroke(g, s) {
   g.stroke();
   g.setTransform(1, 0, 0, 1, 0, 0);
 }
-function drawLive() { if (!S.page) return; lg.clearRect(0, 0, live.width, live.height); for (const s of S.live) drawStroke(lg, s); }
+let liveInk = false; // 何も描いていない canvas は、動かすたびに消さない
+function drawLive() { if (!S.page || (!S.live.length && !liveInk)) return; lg.clearRect(0, 0, live.width, live.height); for (const s of S.live) drawStroke(lg, s); liveInk = S.live.length > 0; }
 function clearCur() { cg.clearRect(0, 0, cur.width, cur.height); }
 function drawCur(pred) {
   clearCur();
@@ -867,11 +963,9 @@ function showHover(e) {
   if (!S.page) return;
   const [x, y] = toPage(e);
   const d = (S.tool === "eraser" ? widthPt("eraser") : S.tool === "marker" ? widthPt() : widthPt() * 1.05) / (S.page.pw || 595) * S.baseW;
-  // 印は拡大しても画面の上で同じ大きさ(用紙といっしょに拡大される #stage の中なので、拡大率で割る)。
-  // 書く線の太さ(用紙の上の pt)は変えない
-  const z = S.zoom || 1, dd = Math.max(4, d) / z;
-  Object.assign(hover.style, { display: "block", width: dd + "px", height: dd + "px", left: x * S.baseW - dd / 2 + "px", top: y * S.baseH - dd / 2 + "px",
-    borderWidth: (1.5 / z) + "px", boxShadow: `0 0 0 ${1 / z}px #fff9`,
+  // 印は拡大しても画面の上で同じ大きさ。書く線の太さ(用紙の上の pt)は変えない
+  const dd = Math.max(4, d);
+  Object.assign(hover.style, { display: "block", width: dd + "px", height: dd + "px", left: S.panX + x * S.baseW * S.zoom - dd / 2 + "px", top: S.panY + y * S.baseH * S.zoom - dd / 2 + "px",
     background: S.tool === "eraser" ? "rgba(255,255,255,.5)" : rgba(curColor(), S.tool === "marker" ? 0.35 : 0.6) });
 }
 vp.addEventListener("pointerdown", (e) => {
@@ -944,6 +1038,7 @@ else {
       location.replace(location.pathname + location.search);
     } catch (e) {
       toast("更新できませんでした（ネットにつながっているか確かめてください）", 4000);
+      $("pad-ver").textContent = "pdfeditor-pad " + PAD_VER + " ✕ " + String(e && e.message || e).slice(0, 80); // 何でつまずいたかを残す
       btn.disabled = false; btn.textContent = tr("更新する");
     }
   });
@@ -959,7 +1054,7 @@ else {
   });
 }
 window.__pad = S; // テスト用
-window.__padT = { onMsg, applyView, drawLive, lg, live, vp, stage, acv, ann, get TA() { return TA; }, get TL() { return TL; } };
+window.__padT = { onMsg, applyView, drawLive, lg, live, vp, stage, acv, cv, VW, paintNow, get TA() { return TA; }, get TL() { return TL; } };
 })();
 </script>
 </body>
