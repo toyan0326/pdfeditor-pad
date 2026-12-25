@@ -37,8 +37,8 @@
   #stage img, #stage canvas { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
   #stage img.tile { width:auto; height:auto; }
   #stage img[src=""] { display:none; }
-  #tiles, #atiles { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
-  #tiles img, #atiles img { position:absolute; display:block; pointer-events:none; }
+  #tiles { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
+  #tiles img { position:absolute; display:block; pointer-events:none; }
   /* 線は画面の大きさのキャンバスに、画面の画素の細かさで描く(拡大してもぼけない) */
   #vp > canvas { position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; }
   #hover { position:absolute; border-radius:50%; pointer-events:none; display:none; border:1.5px solid #0009; box-shadow:0 0 0 1px #fff9; z-index:3; }
@@ -99,7 +99,7 @@
   <button id="fit" aria-label="全体を表示">⤢</button>
   <button id="helpbtn" aria-label="使い方">？</button>
 </div>
-<div id="vp"><div id="stage"><img id="page" src="" alt=""><div id="tiles"></div><canvas id="annots" width="1" height="1"></canvas><div id="atiles"></div><img id="tile" class="tile" src="" alt=""><div id="hover"></div></div><canvas id="live"></canvas><canvas id="cur"></canvas></div>
+<div id="vp"><div id="stage"><img id="page" src="" alt=""><div id="tiles"></div><img id="tile" class="tile" src="" alt=""><div id="hover"></div></div><canvas id="ann"></canvas><canvas id="live"></canvas><canvas id="cur"></canvas></div>
 <div id="pal">
   <h4>色</h4><div class="grid" id="presets"></div>
   <h4>最近使った色</h4><div class="grid" id="recent"></div>
@@ -217,7 +217,7 @@ const toast = (() => { let tm = 0; return (t, ms = 1800) => { const el = $("toas
 // 合言葉(k)が付いていれば、以前のつなぎ方(PC のサーバーに WebSocket)。
 // 無ければ直接つなぐ(WebRTC。PC の QR をカメラで読み、自分の QR を PC のカメラに見せる。rtclink.js)
 const RTC = !TOKEN;
-const PAD_VER = "ec26837 (2026-12-19)"; // tools/build-pad.sh が版に置き換える
+const PAD_VER = "abfdd99 (2026-12-25)"; // tools/build-pad.sh が版に置き換える
 const PAD_FILES = ["./", "index.html", "rtclink.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 let ws = null, link = null;
 function connect() {
@@ -436,6 +436,7 @@ const vp = $("vp"), stage = $("stage"), live = $("live"), cur = $("cur");
 // desynchronized: 画面の更新を待たずに描く(対応していれば遅れが減る)
 const lg = live.getContext("2d", { desynchronized: true }) || live.getContext("2d");
 const cg = cur.getContext("2d", { desynchronized: true }) || cur.getContext("2d");
+const ann = $("ann"), ag = ann.getContext("2d"); // 注釈の層(drawAnn)
 function layout(reset) {
   if (!S.page) return;
   const r = vp.getBoundingClientRect();
@@ -448,15 +449,15 @@ function layout(reset) {
 function applyView() {
   stage.style.transform = `translate(${S.panX}px, ${S.panY}px) scale(${S.zoom})`;
   // 線は画面の大きさのキャンバスに描き直す(拡大しても画面の画素の細かさ)
-  drawLive(); drawCur();
+  drawAnnSoon(); drawLive(); drawCur();
   requestTile();
 }
 // 線を描くキャンバスは画面の大きさ(画面の画素の細かさ)。拡大・ずらしのたびに描き直す
 function sizeCanvases() {
   const r = vp.getBoundingClientRect(), k = devicePixelRatio || 1;
   const w = Math.max(1, Math.round(r.width * k)), h = Math.max(1, Math.round(r.height * k));
-  for (const c of [live, cur]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  drawLive(); drawCur();
+  for (const c of [live, cur, ann]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  drawAnn(); drawLive(); drawCur();
 }
 addEventListener("resize", () => layout(false));
 const toPage = (e) => {
@@ -472,11 +473,12 @@ const TPX = 512;
 // 升目の入れ物: 図面の升目(TL。層に分けないページでは全部入りの絵)と、注釈の層の升目(TA。透明)。
 // 図面の升目は ver が同じ限り使い回す。注釈の升目は注釈を直したとき、その範囲にかかるものだけ捨てる
 const mkGrid = (el, layer) => ({ el, layer, imgs: new Map(), pend: new Map(), queue: [], tm: 0, afterRefresh: null });
-const TL = mkGrid($("tiles"), 1), TA = mkGrid($("atiles"), 2);
+const TL = mkGrid($("tiles"), 1), TA = mkGrid(document.createElement("div"), 2); // 注釈の升目は画面に置かず、drawAnn が描く
 const tok = (G) => S.page ? (G.layer === 2 ? S.page.ver + "a" + S.aver : String(S.page.ver)) : "";
 function clearGrid(G) {
   for (const [, tm] of G.pend) clearTimeout(tm.tm);
   G.imgs.clear(); G.pend.clear(); G.queue = []; G.el.innerHTML = "";
+  if (G.layer === 2) drawAnnSoon();
 }
 function clearTile() {
   const t = $("tile"); t.style.display = "none"; t.removeAttribute("src");
@@ -546,8 +548,9 @@ function gotTile(m) {
       if (!S.page || m.ver !== S.page.ver || (G === TA && m.aver !== S.aver)) return;
       Object.assign(im.style, { left: m.rect[0] * 100 + "%", top: m.rect[1] * 100 + "%", width: m.rect[2] * 100 + "%", height: m.rect[3] * 100 + "%", zIndex: String(Math.log2(L)) });
       const old = G.imgs.get(cell); if (old) old.el.remove();
-      G.imgs.set(cell, { el: im, ver, L });
+      G.imgs.set(cell, { el: im, ver, L, rect: m.rect });
       G.el.appendChild(im);
+      if (G === TA) drawAnnSoon();
       // 描き直した升目がそろったら、PC の絵に入った手元の線を消す
       if (G.afterRefresh && !G.queue.length && ![...G.pend.keys()].some((k) => k.startsWith(ver + "|"))) { const f = G.afterRefresh; G.afterRefresh = null; f(); }
     };
@@ -565,6 +568,7 @@ function dropAnnotTiles(rect) {
     const c = [cc * TPX / L, rr * TPX / LH, (cc + 1) * TPX / L, (rr + 1) * TPX / LH];
     if (c[0] < rect[0] + rect[2] && c[2] > rect[0] && c[1] < rect[1] + rect[3] && c[3] > rect[1]) { t.el.remove(); TA.imgs.delete(cell); }
   }
+  drawAnnSoon();
 }
 // 升目が多すぎたら、今の段から遠い段・古い絵から捨てる
 function trimTiles(G, L) {
@@ -575,7 +579,34 @@ function trimTiles(G, L) {
 }
 
 // ---------- 注釈の層(透明な PNG。ページ全体を 1 枚の canvas に持ち、直った範囲だけ描き直す) ----------
-const acv = $("annots"), actx = acv.getContext("2d");
+// この canvas は画面に置かない。#stage(transform で拡大する所)の中に canvas を置くと、iPad の Safari は
+// 重なる図面の升目まで拡大前の細かさで絵にしてから引き伸ばし、粗く見える(webkit.org/b/27684)。
+// 見せるのは、線と同じ画面の大きさの canvas(#ann)に描いたもの
+const acv = document.createElement("canvas"), actx = acv.getContext("2d");
+acv.width = acv.height = 1;
+let annRaf = 0;
+function drawAnnSoon() { if (!annRaf) annRaf = requestAnimationFrame(drawAnn); }
+function drawAnn() {
+  if (annRaf) { cancelAnimationFrame(annRaf); annRaf = 0; }
+  ag.setTransform(1, 0, 0, 1, 0, 0);
+  ag.clearRect(0, 0, ann.width, ann.height);
+  if (!S.page || !S.page.layers || !acv._ready) return;
+  const k = devicePixelRatio || 1, W = S.baseW * S.zoom * k, H = S.baseH * S.zoom * k, X = S.panX * k, Y = S.panY * k;
+  // 全体の絵は見えている所だけ
+  const x0 = Math.max(0, -X / W), y0 = Math.max(0, -Y / H), x1 = Math.min(1, (ann.width - X) / W), y1 = Math.min(1, (ann.height - Y) / H);
+  if (x1 <= x0 || y1 <= y0) return;
+  ag.drawImage(acv, x0 * acv.width, y0 * acv.height, (x1 - x0) * acv.width, (y1 - y0) * acv.height, X + x0 * W, Y + y0 * H, (x1 - x0) * W, (y1 - y0) * H);
+  // その上に升目を粗い段から。下の粗い絵は消してから描く(透明なので、残すと線の縁がにじむ)
+  const L = tileLevel();
+  const list = [...TA.imgs.values()].filter((t) => t.L <= L && t.rect[0] < x1 && t.rect[0] + t.rect[2] > x0 && t.rect[1] < y1 && t.rect[1] + t.rect[3] > y0).sort((a, b) => a.L - b.L);
+  for (const t of list) {
+    const [rx, ry, rw, rh] = t.rect;
+    const ax = Math.round(X + rx * W), ay = Math.round(Y + ry * H), bx = Math.round(X + (rx + rw) * W), by = Math.round(Y + (ry + rh) * H);
+    if (bx <= ax || by <= ay) continue;
+    ag.clearRect(ax, ay, bx - ax, by - ay);
+    ag.drawImage(t.el, ax, ay, bx - ax, by - ay);
+  }
+}
 let annotChain = Promise.resolve();
 function resetAnnots() { acv.width = acv.height = 1; acv._ready = false; clearGrid(TA); }
 function dropDone(ids) {
@@ -599,6 +630,7 @@ async function applyAnnots(m) {
       actx.clearRect(x, y, w, h); actx.drawImage(im, x, y);
       S.aver = m.aver; dropAnnotTiles(m.rect);
     } else return;
+    drawAnn(); // 手元の線を外す(dropDone)前に、同じ回で描く
     requestTile(true);
   } else if (m.aver != null) S.aver = Math.max(S.aver || 0, m.aver);
   dropDone(m.done);
@@ -927,7 +959,7 @@ else {
   });
 }
 window.__pad = S; // テスト用
-window.__padT = { onMsg, applyView, drawLive, lg, live, vp, stage, get TL() { return TL; } };
+window.__padT = { onMsg, applyView, drawLive, lg, live, vp, stage, acv, ann, get TA() { return TA; }, get TL() { return TL; } };
 })();
 </script>
 </body>
