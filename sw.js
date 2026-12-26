@@ -1,7 +1,7 @@
 // iPad に取っておいたページだけを使う。自動では新しくしない(GitHub に勝手につながらない・中身が勝手に変わらない)。
 // 新しい版にするのは、ページの「更新する」を押したときだけ(そのときはページが cache: "reload" で取り直して入れる)
 const CACHE = "pad";
-const FILES = ["./", "index.html", "rtclink.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
+const FILES = ["./", "index.html", "rtclink.js", "offline.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 self.addEventListener("install", (e) => {
   // 初めてのときだけ取っておく(sw.js が新しくなっても、取っておいたページは入れ替えない)
   e.waitUntil(caches.open(CACHE).then(async (c) => { if (!(await c.match("index.html"))) await c.addAll(FILES); }));

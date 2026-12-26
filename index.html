@@ -218,8 +218,8 @@ const toast = (() => { let tm = 0; return (t, ms = 1800) => { const el = $("toas
 // 合言葉(k)が付いていれば、以前のつなぎ方(PC のサーバーに WebSocket)。
 // 無ければ直接つなぐ(WebRTC。PC の QR をカメラで読み、自分の QR を PC のカメラに見せる。rtclink.js)
 const RTC = !TOKEN;
-const PAD_VER = "783f316 (2026-12-25)"; // tools/build-pad.sh が版に置き換える
-const PAD_FILES = ["./", "index.html", "rtclink.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
+const PAD_VER = "311268b (2026-12-26)"; // tools/build-pad.sh が版に置き換える
+const PAD_FILES = ["./", "index.html", "rtclink.js", "offline.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 let ws = null, link = null;
 function connect() {
   ws = new WebSocket(`ws://${location.host}/ws?k=${encodeURIComponent(TOKEN)}&role=pad`);
@@ -233,6 +233,7 @@ function connect() {
 }
 const send = (m) => {
   if (window.__padSend) { window.__padSend(m); return; } // テスト用
+  if (window.PadOffline && PadOffline.active) { PadOffline.handle(m); return; } // 持ち出しを開いている間は iPad の中で答える
   if (RTC) { if (link && link.open) link.send(m); return; }
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(m));
 };
@@ -339,7 +340,7 @@ async function answer(offer) {
   if (pair.pc) try { pair.pc.close(); } catch {}
   const id = await getId();
   const a = await RtcLink.answer(offer, id);
-  pair.pc = a.pc;
+  pair.pc = a.pc; pair.code = a.code;
   pairStopCam();
   $("pair-num").classList.remove("on");
   // 使った申し込みは URL から消す(読み込み直しで古い QR を使わない)
@@ -363,23 +364,40 @@ function waitChannel(a, learn, byNumber) {
       clearTimeout(pair.timer);
       if (learn) savePair({ fp: learn.fp, ufrag: learn.ufrag, pwd: learn.pwd, lastIp: learn.lastIp || null, at: Date.now() });
       $("pair-num").classList.remove("on");
-      link = RtcLink.channel(dc, onMsg);
+      link = RtcLink.channel(dc, onLink);
       lastPing = 0; pcLag = false;
       S.connected = true; $("dot").classList.add("on");
       $("pair").classList.remove("open");
       toast("つながりました");
-      send({ t: "hello", dpr: devicePixelRatio, w: innerWidth, h: innerHeight, follow: S.follow });
+      if (window.PadOffline) PadOffline.connected();
+      sendHello();
     };
     if (dc.readyState === "open") ready(); else dc.addEventListener("open", ready);
     const lost = () => {
       if (pair.pc !== pc) return;
       link = null; S.connected = false; $("dot").classList.remove("on");
+      if (window.PadOffline) PadOffline.disconnected();
+      // 持ち出した図面を見ている間は、つなぐ画面を上に出さない
+      if (window.PadOffline && PadOffline.busy) { pair.pc = null; return; }
       if (loadPair()) { pair.pc = null; numberStart("PC と切れました。PC にこの番号を入れると、またつながります"); }
       else pairOpen("PC と切れました。PC の QR をもう一度読んでください");
     };
     dc.addEventListener("close", lost);
     pc.addEventListener("connectionstatechange", () => { if (pc.connectionState === "failed" || pc.connectionState === "closed") lost(); });
   });
+}
+
+// PC へのあいさつ(持ち出しがあれば、その数も)
+function sendHello() {
+  const base = { t: "hello", dpr: devicePixelRatio, w: innerWidth, h: innerHeight, follow: S.follow };
+  if (!window.PadOffline) { send(base); return; }
+  PadOffline.hello().then((x) => { if (link && link.open) link.send({ ...base, ...x }); });
+}
+// PC から届いた知らせ。持ち出し・取り込みは offline.js へ。持ち出しを開いている間は PC の画面の知らせを捨てる
+function onLink(m) {
+  if (typeof m.t === "string" && m.t.startsWith("pk-")) { if (window.PadOffline) PadOffline.onPc(m); return; }
+  if (window.PadOffline && PadOffline.active && m.t !== "ping" && m.t !== "lag") return;
+  onMsg(m);
 }
 
 function onMsg(m) {
@@ -588,6 +606,7 @@ function trimTiles(G, L) {
 const probe = document.createElement("canvas"); probe.width = probe.height = TPX;
 const pg2 = probe.getContext("2d", { willReadFrequently: true });
 async function decodeTile(url, annot) {
+  if (typeof url !== "string") return createImageBitmap(url); // 持ち出し: iPad の中で切り出した canvas
   let bmp;
   if (window.createImageBitmap) { try { bmp = await createImageBitmap(await (await fetch(url)).blob()); } catch {} }
   if (!bmp) { bmp = new Image(); bmp.src = url; await bmp.decode(); }
@@ -1042,10 +1061,21 @@ else {
       btn.disabled = false; btn.textContent = tr("更新する");
     }
   });
-  loadScript("rtclink.js").then(() => {
+  loadScript("rtclink.js").then(async () => {
+    // 持ち出し(offline.js)は読み込めなくても、ふつうのつなぎ方は使える
+    try {
+      await loadScript("offline.js");
+      await PadOffline.init({
+        S, EN, files: PAD_FILES, onMsg, drawLive, toast,
+        connected: () => !!(link && link.open),
+        sendPc: (m) => { if (link && link.open) link.send(m); },
+        helloPc: sendHello,
+        connectPc: () => { if (loadPair()) numberStart(); else pairOpen(""); },
+      });
+    } catch (e) { console.warn("offline", e); }
     // PC の QR を iPad のカメラ(標準のカメラ)で読んで開いたときは、そのままつなぐ
-    // 覚えた PC があれば番号を出して待つ(QR でつなぐこともできる)
-    if (hashOffer()) pairStart(); else if (loadPair()) numberStart(); else pairOpen("");
+    // 持ち出した図面があれば一覧を出す。無ければ、覚えた PC があれば番号を出して待つ(QR でつなぐこともできる)
+    if (hashOffer()) pairStart(); else if (window.PadOffline && await PadOffline.hasPacks()) PadOffline.showList(); else if (loadPair()) numberStart(); else pairOpen("");
   }).catch(() => toast("読み込めませんでした。ページを開き直してください", 0));
   addEventListener("hashchange", () => { if (window.RtcLink && hashOffer() && !(link && link.open)) pairStart(); });
   // ほかのアプリから戻ってきたとき、番号で待っていたら番号を作り直す(裏にいる間に iPad が通り道を閉じることがある)
@@ -1054,6 +1084,7 @@ else {
   });
 }
 window.__pad = S; // テスト用
+window.__padPair = { answer: async (o) => { await loadScript("vendor/qrcode.js"); await answer(o); return pair.code; }, get pc() { return pair.pc; } }; // テスト用(カメラ無しでつなぐ)
 window.__padT = { onMsg, applyView, drawLive, lg, live, vp, stage, acv, cv, VW, paintNow, get TA() { return TA; }, get TL() { return TL; } };
 })();
 </script>
