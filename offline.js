@@ -20,7 +20,7 @@
   const EN_T = {
     "持ち出した図面": "Drawings taken out", "持ち出し": "Taken out", "PC とつなぐ": "Connect to the PC", "閉じる": "Close",
     "ファイルに書き出す": "Export to a file", "持ち出しを消す": "Delete", "持ち出しはありません": "Nothing taken out",
-    "持ち出し途中": "Receiving", "（PC とつなぐと続きから）": "(connect to the PC to continue)",
+    "持ち出し途中": "Receiving", "（図面台帳を閉じる前につなぎ直すと続きから。閉じた後は持ち出し直し）": "(reconnect before closing the PC app to continue; after that, take it out again)",
     "この iPad は空きが足りないと、持ち出した図面を消すことがあります": "This iPad may delete the saved drawings when storage runs low",
     "保存できませんでした。この線は書けていません": "Couldn't save. This stroke was not written",
     "ホーム画面のアイコンから開いてください（Safari で開いた画面では持ち出せません）": "Open from the Home Screen icon (drawings can't be taken out in Safari)",
@@ -54,7 +54,17 @@
     }).catch((e) => { dbp = null; throw e; });
     return dbp;
   }
+  // iOS は裏から戻ると、知らせ(onclose)なしに接続が切れていることがある。そのときは開き直して 1 回だけやり直す
   async function tx(stores, mode, f) {
+    try { return await txOnce(stores, mode, f); }
+    catch (e) {
+      if (!e || (e.name !== "InvalidStateError" && e.name !== "UnknownError")) throw e;
+      const old = dbp; dbp = null;
+      if (old) old.then((d) => d.close()).catch(() => {});
+      return txOnce(stores, mode, f);
+    }
+  }
+  async function txOnce(stores, mode, f) {
     const d = await db();
     return new Promise((res, rej) => {
       const t = d.transaction(stores, mode);
@@ -73,9 +83,23 @@
   const strokesOf = async (id) => ((await tx("strokes", "readonly", (s) => s.getAll(of(id)))) || []).sort((a, b) => a.at - b.at);
   const putStrokes = (list) => tx("strokes", "readwrite", (s) => { for (const x of list) s.put(x); });
   const delStrokes = (list) => tx("strokes", "readwrite", (s) => { for (const x of list) s.delete([x.pack, x.id]); });
+  const dropPack = (id, p, t, s) => { p.delete(id); t.delete(of(id)); s.delete(of(id)); };
   async function deletePack(id) {
-    await tx(["packs", "tiles", "strokes"], "readwrite", (p, t, s) => { p.delete(id); t.delete(of(id)); s.delete(of(id)); });
+    await tx(["packs", "tiles", "strokes"], "readwrite", (p, t, s) => dropPack(id, p, t, s));
+    dropBitmaps(id);
+  }
+  function dropBitmaps(id) {
     for (const [k, b] of [...bmps]) if (k.startsWith(id + "|")) { b.close && b.close(); bmps.delete(k); }
+  }
+
+  // 数え直しは全部の線を読むので、線の保存の順番待ちには入れない(重なった分は 1 回にまとめる)
+  let counting = Promise.resolve(), countAsked = false;
+  function later() {
+    if (!countAsked) {
+      countAsked = true;
+      counting = counting.then(() => { countAsked = false; return refresh(); }).catch(() => {});
+    }
+    tellPc();
   }
 
   // ---------- 数え ----------
@@ -171,7 +195,7 @@
       const st = await strokesOf(p.id);
       const h = el("h3");
       const d = new Date(p.at);
-      const loadingText = p.status === "ready" ? "" : ` ・ ${T("持ち出し途中")} ${p.pages.length}/${p.total}${T("（PC とつなぐと続きから）")}`;
+      const loadingText = p.status === "ready" ? "" : ` ・ ${T("持ち出し途中")} ${p.pages.length}/${p.total}${T("（図面台帳を閉じる前につなぎ直すと続きから。閉じた後は持ち出し直し）")}`;
       h.appendChild(el("span", {}, `${d.getMonth() + 1}/${d.getDate()} ${p.title || ""} (${p.total})${loadingText}`));
       h.appendChild(el("button", { className: "del", onclick: () => removePack(p.id) }, T("持ち出しを消す")));
       frag.appendChild(h);
@@ -211,6 +235,7 @@
     const i = pack.pages.findIndex((x) => x.n === n);
     if (i < 0) return;
     hideList();
+    if (api.clearPage) api.clearPage(); // PC の図面が下に残ったまま線を受けない
     view = { pack, i: -1 };
     document.body.classList.add("offline");
     ops.clear(); redos.clear();
@@ -218,9 +243,13 @@
   }
   function leaveView() {
     if (!view) return;
-    view = null; cur = erase = null;
+    view = null; erase = null;
+    // 書いている途中の線は、順番待ちの後で保存する
+    chain = chain.then(() => { if (cur) { const s = cur; cur = null; return saveStroke(s); } }).catch((e) => console.warn("offline leave", e && e.name));
     document.body.classList.remove("offline");
     api.S.live = []; api.S.cur = null; api.S.erase = null; api.drawLive();
+    // 持ち出しの図面を画面に残さない(残すと、PC の別の図面に線が入る)
+    if (api.clearPage) api.clearPage();
   }
   const tileBlob = (id, n, lv, c, r) => tx("tiles", "readonly", (s) => s.get([id, n, lv, c, r]));
   let baseUrl = "";
@@ -289,14 +318,23 @@
   const dayStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const curN = () => view && view.pack.pages[view.i] && view.pack.pages[view.i].n;
   const stack = (m, n) => { let a = m.get(n); if (!a) m.set(n, (a = [])); return a; };
-  async function redraw(n) {
-    if (!view || curN() !== n) return;
-    const list = (await strokesOf(view.pack.id)).filter((s) => s.n === n);
+  const showing = (v, n) => view && view.pack.id === v.pack.id && curN() === n;
+  async function redraw(v, n) {
+    if (!showing(v, n)) return;
+    const list = (await strokesOf(v.pack.id)).filter((s) => s.n === n);
+    if (!showing(v, n)) return;
     api.S.live = list.map(toLive); api.drawLive();
   }
   async function saveStroke(s) {
     try {
-      await putStrokes([s]);
+      // 持ち出しが消えた後の線を、持ち主の無いまま置かない(置けなければ知らせる)
+      let gone = false;
+      await tx(["packs", "strokes"], "readwrite", (p, st) => {
+        gone = false;
+        const q = p.get(s.pack);
+        q.onsuccess = () => { if (!q.result) { gone = true; return; } try { st.put(s); } catch { p.transaction.abort(); } };
+      });
+      if (gone) throw new Error("no pack");
     } catch (e) {
       console.warn("offline save", e && e.name);
       api.S.live = api.S.live.filter((x) => x.id !== s.id); api.drawLive();
@@ -304,7 +342,7 @@
       return;
     }
     stack(ops, s.n).push({ add: [s] }); redos.delete(s.n);
-    await refresh(); tellPc();
+    later();
   }
   // 点と折れ線の近さ(pt)
   function near(stroke, pts, r, pw, ph) {
@@ -322,61 +360,60 @@
     });
   }
   async function doErase(e) {
-    const v = view, pg = v && v.pack.pages[v.i];
+    const { v, n } = e, pg = v.pack.pages.find((x) => x.n === n);
     if (!pg) return;
-    const hit = (await strokesOf(v.pack.id)).filter((s) => s.n === pg.n && near(s, e.pts, e.r * pg.pw, pg.pw, pg.ph));
+    const hit = (await strokesOf(v.pack.id)).filter((s) => s.n === n && near(s, e.pts, e.r * pg.pw, pg.pw, pg.ph));
     const can = hit.filter((s) => s.state === "unsent");
     if (hit.length && !can.length) api.toast(T("PC へ送った線は iPad では消せません"));
     if (can.length) {
-      try { await delStrokes(can); stack(ops, pg.n).push({ del: can }); redos.delete(pg.n); }
+      try { await delStrokes(can); stack(ops, n).push({ del: can }); redos.delete(n); }
       catch (err) { console.warn("offline erase", err && err.name); banner("保存できませんでした。この線は書けていません"); }
-      await redraw(pg.n); await refresh(); tellPc();
+      await redraw(v, n); later();
     }
     api.onMsg({ t: "erased" });
   }
   // 戻す(back = true)・やり直す。PC へ送った線は動かさない
-  async function undo(back) {
-    const n = curN();
-    if (n == null) return;
+  async function undo(back, v, n) {
     const from = back ? ops : redos, to = back ? redos : ops;
     const op = stack(from, n).pop();
     if (!op) return;
     const removing = back ? op.add : op.del;
     if (removing) {
-      const now = await strokesOf(view.pack.id);
+      const now = await strokesOf(v.pack.id);
       await delStrokes(removing.filter((s) => now.some((x) => x.id === s.id && x.state === "unsent")));
     } else await putStrokes(back ? op.del : op.add);
     stack(to, n).push(op);
-    await redraw(n); await refresh(); tellPc();
+    await redraw(v, n); later();
   }
 
   // ---------- 手書きの画面からの知らせ ----------
-  async function doHandle(m) {
-    if (!view) return;
+  // v・n は知らせを受けた時に見ていた持ち出しと図面(順番待ちの間にページを送っても、行き先は変えない)
+  async function doHandle(m, v, n) {
     if (m.t === "s0") {
-      const n = curN();
       if (n == null) return;
-      cur = { pack: view.pack.id, id: m.id, n, marker: !!m.marker, color: m.color.slice(0, 3), widthPt: m.width, pts: [[m.pt[0], m.pt[1]]], day: dayStr(), at: Date.now() + (++seq) / 1000, state: "unsent" };
+      cur = { pack: v.pack.id, id: m.id, n, marker: !!m.marker, color: m.color.slice(0, 3), widthPt: m.width, pts: [[m.pt[0], m.pt[1]]], day: dayStr(), at: Date.now() + (++seq) / 1000, state: "unsent" };
     } else if (m.t === "s+") {
       if (cur && cur.id === m.id) for (const p of m.pts) cur.pts.push([p[0], p[1]]);
     } else if (m.t === "s1") {
       if (cur && cur.id === m.id) { const s = cur; cur = null; await saveStroke(s); }
     } else if (m.t === "e0") {
-      erase = { pts: m.pts.map((p) => [p[0], p[1]]), r: m.r };
+      erase = n == null ? null : { v, n, pts: m.pts.map((p) => [p[0], p[1]]), r: m.r };
     } else if (m.t === "e+") {
       if (erase) erase.pts.push(...m.pts.map((p) => [p[0], p[1]]));
     } else if (m.t === "e1") {
       const e = erase; erase = null;
       if (e) await doErase(e);
     } else if (m.t === "undo" || m.t === "redo") {
-      await undo(m.t === "undo");
+      if (n != null) await undo(m.t === "undo", v, n);
     } else if (m.t === "goto") {
-      if (view.pack.pages[m.i]) await showPage(m.i);
+      if (view === v && v.pack.pages[m.i]) await showPage(m.i);
     }
   }
   function handle(m) {
     if (m.t === "view") { makeTile(m); return; }
-    chain = chain.then(() => doHandle(m)).catch((e) => console.warn("offline", m.t, e && e.name));
+    const v = view, n = curN();
+    if (!v) return;
+    chain = chain.then(() => doHandle(m, v, n)).catch((e) => console.warn("offline", m.t, e && e.name));
   }
 
   // ---------- PC からの持ち出し・取り込みの知らせ ----------
@@ -454,9 +491,16 @@
   async function onPull(m) {
     const pack = await getPack(m.id);
     if (!pack) return;
-    const list = (await strokesOf(m.id)).filter((s) => s.state !== "saved");
-    for (const s of list) s.state = "sent";
-    await putStrokes(list);
+    await chain; // 書いたばかりの線も送る
+    let list = [];
+    // 読むのと「送った」にするのは 1 回で(間に消した線を書き戻さない)
+    await tx("strokes", "readwrite", (s) => {
+      const q = s.getAll(of(m.id));
+      q.onsuccess = () => {
+        list = q.result.filter((x) => x.state !== "saved").sort((a, b) => a.at - b.at);
+        for (const x of list) { x.state = "sent"; s.put(x); }
+      };
+    });
     api.sendPc({
       t: "pk-strokes", id: pack.id, pc: pack.pc,
       pages: pageInfo(pack),
@@ -473,16 +517,26 @@
   async function onSaved(m) {
     const ids = new Set(m.ids || []);
     if (!ids.size) return;
-    const list = await strokesOf(m.id);
-    const done = list.filter((s) => ids.has(s.id));
-    for (const s of done) s.state = "saved";
-    await putStrokes(done);
-    if (list.length && list.every((s) => s.state === "saved")) {
-      if (view && view.pack.id === m.id) await showList();
-      await deletePack(m.id);
-    }
+    // その持ち出しを開いていて、これで全部済むなら、先に閉じて書きかけを保存し終える
+    if (view && view.pack.id === m.id && (await strokesOf(m.id)).every((s) => s.state === "saved" || ids.has(s.id))) await showList();
+    await chain;
+    let n = 0, gone = false;
+    // 「全部済み」の確認と削除は 1 回で(間に書いた未送信の線を消さない)
+    await tx(["packs", "tiles", "strokes"], "readwrite", (p, t, s) => {
+      n = 0; gone = false;
+      const q = s.getAll(of(m.id));
+      q.onsuccess = () => {
+        let all = q.result.length > 0;
+        for (const x of q.result) {
+          if (ids.has(x.id)) { x.state = "saved"; s.put(x); n++; }
+          else if (x.state !== "saved") all = false;
+        }
+        if (all) { dropPack(m.id, p, t, s); gone = true; }
+      };
+    });
+    if (gone) dropBitmaps(m.id);
     await refresh();
-    if (done.length) api.toast(T("PC が保存しました"));
+    if (n) api.toast(T("PC が保存しました"));
   }
   async function onPcMsg(m) {
     if (m.t === "pk-begin") await begin(m);
@@ -548,6 +602,6 @@
     hasPacks: async () => { try { return (await packs()).length > 0; } catch { return false; } },
     get active() { return !!view; },
     get busy() { return !!view || listOpen; },
-    idle: () => Promise.all([chain, rx]), // テスト用
+    idle: () => Promise.all([chain, rx]).then(() => counting), // テスト用
   };
 })();

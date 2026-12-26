@@ -218,7 +218,7 @@ const toast = (() => { let tm = 0; return (t, ms = 1800) => { const el = $("toas
 // 合言葉(k)が付いていれば、以前のつなぎ方(PC のサーバーに WebSocket)。
 // 無ければ直接つなぐ(WebRTC。PC の QR をカメラで読み、自分の QR を PC のカメラに見せる。rtclink.js)
 const RTC = !TOKEN;
-const PAD_VER = "311268b (2026-12-26)"; // tools/build-pad.sh が版に置き換える
+const PAD_VER = "ce46c13 (2026-12-26)"; // tools/build-pad.sh が版に置き換える
 const PAD_FILES = ["./", "index.html", "rtclink.js", "offline.js", "vendor/qrcode.js", "vendor/jsQR.js", "manifest.json", "icon.png"];
 let ws = null, link = null;
 function connect() {
@@ -400,6 +400,14 @@ function onLink(m) {
   onMsg(m);
 }
 
+// 図面を画面から消して、書けなくする(持ち出しを閉じたとき。次の page が来るまで)
+function clearPage() {
+  S.page = null; S.cur = null; S.erase = null; S.live = []; liveInk = false;
+  const img = $("page"); img.onload = null; img.removeAttribute("src");
+  resetAnnots(); clearTile(); paintNow(); clearCur();
+  lg.clearRect(0, 0, live.width, live.height);
+  $("pg").textContent = ""; $("prev").disabled = $("next").disabled = true;
+}
 function onMsg(m) {
   if (m.t === "page") {
     const same = S.page && S.page.i === m.i && S.page.w === m.w && S.page.h === m.h && S.page.docKey === m.docKey;
@@ -1070,6 +1078,7 @@ else {
         connected: () => !!(link && link.open),
         sendPc: (m) => { if (link && link.open) link.send(m); },
         helloPc: sendHello,
+        clearPage,
         connectPc: () => { if (loadPair()) numberStart(); else pairOpen(""); },
       });
     } catch (e) { console.warn("offline", e); }
