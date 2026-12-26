@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="オフライン試し">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="../../icon.png">
+<title>オフラインの試し</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: max(20px, env(safe-area-inset-top)) 20px 40px; background: #f4f4f2; color: #232529; font: 17px/1.6 -apple-system, "Hiragino Sans", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 0 0 6px; }
+  p { margin: 0 0 10px; }
+  section { background: #fff; border: 1px solid #d9d9d4; border-radius: 10px; padding: 16px; margin-top: 14px; }
+  button { font: inherit; min-height: 44px; padding: 6px 16px; border: 1px solid #8a8d93; border-radius: 8px; background: #fff; color: #232529; margin: 0 6px 8px 0; }
+  button.main { background: #1f5fbf; border-color: #1f5fbf; color: #fff; }
+  button:disabled { opacity: .45; }
+  .r { font-weight: 600; } .ok { color: #1a7a3c; } .ng { color: #b3261e; } .mid { color: #6a5200; }
+  #pen { display: block; width: 100%; height: 240px; border: 1px solid #8a8d93; border-radius: 8px; background: #fff; touch-action: none; }
+  video { width: 200px; border-radius: 8px; background: #000; } video[hidden] { display: none; }
+  #sum { white-space: pre-wrap; font: 15px/1.7 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+</style>
+</head>
+<body><main>
+<h1>オフラインの試し</h1>
+<p>図面は使いません。中身の無いデータで、iPad の保存が残るかを見ます。</p>
+
+<section><h2>まとめ（この欄の画面写真を送ってください）</h2><div id="sum">確かめています…</div>
+<button id="again">もう一度確かめる</button></section>
+
+<section id="s-home"><h2>1. ホーム画面に追加する</h2>
+<p>共有ボタン →「ホーム画面に追加」。このあとは、<b>ホーム画面のアイコンから</b>開いて進めてください（Safari とは保存場所が別です）。</p></section>
+
+<section><h2>2. 図面 20 枚分のデータを保存する</h2>
+<button class="main" id="save">80MB を保存する</button><div class="r" id="save-r"></div></section>
+
+<section><h2>3. ペンで書く</h2><p>1 本書くごとに保存します。開き直しても残っていれば成功です。</p>
+<canvas id="pen"></canvas><div class="r" id="pen-r"></div></section>
+
+<section><h2>4. カメラとファイル</h2>
+<button id="cam">カメラを試す</button><button id="file">ファイルに書き出す</button>
+<div class="r" id="cam-r"></div><div class="r" id="file-r"></div><video id="v" playsinline muted hidden></video></section>
+
+<section><h2>5. 機内モードにして開き直す</h2>
+<p>機内モードにし、Wi-Fi も切ります。アプリを上へはらって閉じ、アイコンから開き直してください。まとめの「保存したデータ」と「書いた線」が残っていれば成功です。できれば翌日にも、もう一度開いて見てください。</p></section>
+
+<section><h2>片付け</h2><p>終わったら消してください。</p><button id="wipe">試しのデータを消す</button></section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+// 図面 20 枚 × 升目 200 個 × 20KB = 80MB
+const PAGES = 20, TILES = 200, SIZE = 20000;
+const standalone = () => !!navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+const say = (el, t, c) => { el.textContent = t; el.className = "r " + (c || ""); };
+const when = (t) => new Date(t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// ---- 保存(IndexedDB) ----
+let dbp = null;
+const db = () => dbp || (dbp = new Promise((res, rej) => {
+  const r = indexedDB.open("pad-offline-test", 1);
+  r.onupgradeneeded = () => { for (const s of ["tiles", "strokes", "meta"]) r.result.createObjectStore(s); };
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => { dbp = null; rej(r.error); };
+}));
+async function tx(store, mode, f) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const t = d.transaction(store, mode), q = f(t.objectStore(store));
+    t.oncomplete = () => res(q && q.result);
+    t.onerror = t.onabort = () => rej(t.error || new Error("保存を取り消されました"));
+  });
+}
+// 番号から決まる中身。あとで同じものを作って比べる(圧縮で小さくならないよう乱数にする)
+function make(p, i) {
+  const a = new Uint32Array(SIZE / 4);
+  let x = (p * 1000 + i + 1) * 2654435761 >>> 0;
+  for (let k = 0; k < a.length; k++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; a[k] = x; }
+  return new Uint8Array(a.buffer);
+}
+const same = (a, b) => a.length === b.length && a.every((v, k) => v === b[k]);
+
+$("save").onclick = async () => {
+  const b = $("save"); b.disabled = true;
+  try {
+    let kept = null;
+    try { kept = navigator.storage && navigator.storage.persist ? await navigator.storage.persist() : null; } catch {}
+    await tx("tiles", "readwrite", (s) => s.clear());
+    await tx("meta", "readwrite", (s) => s.delete("save"));
+    const t0 = performance.now();
+    for (let p = 0; p < PAGES; p++) {
+      const list = []; for (let i = 0; i < TILES; i++) list.push(new Blob([make(p, i)]));
+      await tx("tiles", "readwrite", (s) => { list.forEach((x, i) => s.put(x, p * 1000 + i)); });
+      say($("save-r"), `${p + 1} / ${PAGES} 枚`);
+    }
+    const sec = (performance.now() - t0) / 1000;
+    await tx("meta", "readwrite", (s) => s.put({ at: Date.now(), sec, kept }, "save"));
+    say($("save-r"), `保存しました（${sec.toFixed(1)} 秒）`, "ok");
+  } catch (e) { say($("save-r"), "保存できませんでした: " + (e && (e.name + " " + e.message)), "ng"); }
+  b.disabled = false; check();
+};
+
+// ---- まとめ ----
+async function online() {
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 4000);
+  try { return (await fetch("manifest.json?net=" + Date.now(), { cache: "no-store", signal: c.signal })).ok; } catch { return false; } finally { clearTimeout(t); }
+}
+let camRes = "まだ", fileRes = "まだ", checking = false;
+async function check() {
+  if (checking) return; checking = true;
+  const L = ["日時　　　　　: " + when(Date.now()), "開き方　　　　: " + (standalone() ? "ホーム画面のアイコン" : "ブラウザ（アイコンから開いてください）")];
+  try {
+    L.push("通信　　　　　: " + (await online() ? "つながっている" : "切れている"));
+    const m = await tx("meta", "readonly", (s) => s.get("save"));
+    const n = await tx("tiles", "readonly", (s) => s.count());
+    if (!m) L.push("保存したデータ: " + (n ? `途中まで ${n} 個` : "無し"));
+    else {
+      // 数を数え、各ページから 5 個ずつ中身も比べる
+      let bad = 0;
+      for (let p = 0; p < PAGES; p++) for (let i = 0; i < TILES; i += 40) {
+        const v = await tx("tiles", "readonly", (s) => s.get(p * 1000 + i));
+        if (!v || !same(new Uint8Array(await new Response(v).arrayBuffer()), make(p, i))) bad++;
+      }
+      L.push(`保存したデータ: ${n} / ${PAGES * TILES} 個、${bad ? "壊れ " + bad + " 個" : "中身も合っている"}`);
+      L.push(`保存した日時　: ${when(m.at)}（${((Date.now() - m.at) / 3600000).toFixed(1)} 時間前、${m.sec.toFixed(1)} 秒）`);
+      L.push("消さない申請　: " + (m.kept === true ? "通った" : m.kept === false ? "通らなかった" : "使えない"));
+    }
+    L.push(`書いた線　　　: ${await tx("strokes", "readonly", (s) => s.count())} 本`);
+    if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); L.push(`使える容量　　: ${Math.round(e.quota / 1e9)} GB（使用 ${Math.round(e.usage / 1e6)} MB）`); }
+  } catch (e) { L.push("確かめられませんでした: " + (e && (e.name + " " + e.message))); }
+  L.push("カメラ　　　　: " + camRes, "ファイル　　　: " + fileRes);
+  $("sum").textContent = L.join("\n");
+  checking = false;
+}
+$("again").onclick = check;
+
+// ---- ペン ----
+const cv = $("pen"), g = cv.getContext("2d");
+let strokes = [], cur = null;
+function draw() {
+  const k = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * k)) { cv.width = Math.round(w * k); cv.height = Math.round(h * k); }
+  g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, w, h);
+  g.strokeStyle = "#c62828"; g.lineWidth = 2.5; g.lineCap = g.lineJoin = "round";
+  for (const s of cur ? [...strokes, cur] : strokes) { g.beginPath(); s.forEach(([x, y], i) => (i ? g.lineTo(x * w, y * h) : g.moveTo(x * w, y * h))); if (s.length === 1) g.lineTo(s[0][0] * w + .1, s[0][1] * h); g.stroke(); }
+}
+const at = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+cv.onpointerdown = (e) => { cur = [at(e)]; try { cv.setPointerCapture(e.pointerId); } catch {} draw(); };
+cv.onpointermove = (e) => { if (!cur) return; cur.push(at(e)); draw(); };
+cv.onpointerup = cv.onpointercancel = async () => {
+  if (!cur) return;
+  const s = cur; cur = null; strokes.push(s); draw();
+  try { await tx("strokes", "readwrite", (o) => o.put(s, Date.now() + "-" + Math.random())); say($("pen-r"), `${strokes.length} 本を保存しました`, "ok"); check(); }
+  catch (e) { say($("pen-r"), "保存できませんでした: " + (e && e.name), "ng"); }
+};
+addEventListener("resize", draw);
+
+// ---- カメラ・ファイル ----
+$("cam").onclick = async () => {
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    const v = $("v"); v.hidden = false; v.srcObject = st; await v.play().catch(() => {});
+    camRes = "使えた"; say($("cam-r"), "カメラが使えました", "ok");
+    setTimeout(() => { st.getTracks().forEach((t) => t.stop()); v.srcObject = null; v.hidden = true; }, 4000);
+  } catch (e) { camRes = "使えない " + (e && e.name); say($("cam-r"), "カメラが使えません: " + (e && e.name), "ng"); }
+  check();
+};
+$("file").onclick = async () => {
+  try {
+    const f = new File([JSON.stringify({ test: true, strokes })], "offline-test.json", { type: "application/json" });
+    if (!navigator.canShare || !navigator.canShare({ files: [f] })) { fileRes = "共有が使えない"; say($("file-r"), "この端末では共有でファイルを渡せません", "ng"); }
+    else { await navigator.share({ files: [f] }); fileRes = "渡せた"; say($("file-r"), "渡しました。「ファイル」に入ったか見てください", "ok"); }
+  } catch (e) { fileRes = e && e.name === "AbortError" ? "取り消し" : "できない " + (e && e.name); say($("file-r"), fileRes, "mid"); }
+  check();
+};
+$("wipe").onclick = async () => {
+  for (const s of ["tiles", "strokes", "meta"]) await tx(s, "readwrite", (o) => o.clear());
+  strokes = []; draw(); say($("save-r"), ""); say($("pen-r"), "消しました"); check();
+};
+
+if (standalone()) $("s-home").hidden = true;
+(async () => {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  try { strokes = (await tx("strokes", "readonly", (s) => s.getAll())) || []; } catch {}
+  draw(); check();
+})();
+</script>
+</body></html>
