@@ -1,0 +1,2 @@
+{ "id": "./", "name": "オフラインの試し", "short_name": "オフライン試し", "start_url": "./", "scope": "./", "display": "standalone", "background_color": "#f4f4f2", "theme_color": "#232529",
+  "icons": [{ "src": "../../icon.png", "sizes": "256x256", "type": "image/png" }] }
