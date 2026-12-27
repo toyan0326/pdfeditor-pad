@@ -5,6 +5,7 @@
 //   PC の方から iPad に最初の通信を出すので、PC の受信を許可しなくてよい(会社のファイアウォールでも通る)。
 // - 中身は DTLS で暗号化される。鍵の指紋は QR で直接渡すので、間に入られない。
 // - 大きなもの(ページの絵)は 16KB ずつに分けて送り、受け取った側でつなぎ直す。
+// - 生のバイトも送れる(持ち出しの図面の絵。文字に直さない分 速い)。古いページは文字以外を捨てるので、ぶつからない。
 "use strict";
 const RtcLink = (() => {
   // ---------- 接続の情報を短いコードにする ----------
@@ -170,11 +171,44 @@ const RtcLink = (() => {
   //   img は opt.key が同じで「まだ 1 片も送っていない」ものが行列にあれば、それを捨てて新しいものに置き換える。
   //   送り始めた絵は最後まで送る(分けた片が途中で切れないように)。opt.stale() が true を返したら、送る直前に捨てる。
   // idle(): 行列から絵がなくなる(送り終わる・捨てられる・切れる)のを待つ
+  // opt.bin(Uint8Array か ArrayBuffer)を付けると、m(小さな説明)と生のバイトをまとめて送る(扱いは "img")。
+  //   受け取る側は onMessage({ ...m, bin: Uint8Array })。
+  //   生のバイトの 1 片: [2][番号 u32][何片目 u32][全部で何片 u32][中身]。中身をつなぐと [説明の長さ u32][説明 JSON][バイト]
   const CHUNK = 16000, HIGH = 1 << 20;
   function channel(dc, onMessage) {
     let q = [], pumping = false, seq = 0, dropped = 0;
     let waiters = [];
     const parts = new Map();
+    const enc = new TextEncoder(), dec = new TextDecoder();
+    try { dc.binaryType = "arraybuffer"; } catch {}
+    function binChunks(m, bin) {
+      const head = enc.encode(JSON.stringify(m)), data = bin instanceof Uint8Array ? bin : new Uint8Array(bin);
+      const body = new Uint8Array(4 + head.length + data.length);
+      new DataView(body.buffer).setUint32(0, head.length);
+      body.set(head, 4); body.set(data, 4 + head.length);
+      const id = ++seq, size = CHUNK - 13, n = Math.ceil(body.length / size), chunks = [];
+      for (let i = 0; i < n; i++) {
+        const part = body.subarray(i * size, (i + 1) * size), c = new Uint8Array(13 + part.length), v = new DataView(c.buffer);
+        c[0] = 2; v.setUint32(1, id); v.setUint32(5, i); v.setUint32(9, n); c.set(part, 13);
+        chunks.push(c);
+      }
+      return chunks;
+    }
+    function gotBin(u8) {
+      if (u8.length < 13 || u8[0] !== 2) return;
+      const v = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const key = "b" + v.getUint32(1), i = v.getUint32(5), n = v.getUint32(9);
+      let p = parts.get(key); if (!p) { p = { got: 0, arr: new Array(n) }; parts.set(key, p); }
+      if (p.arr[i] == null) { p.arr[i] = u8.subarray(13); p.got++; }
+      if (p.got < n) return;
+      parts.delete(key);
+      const body = new Uint8Array(p.arr.reduce((a, x) => a + x.length, 0));
+      let at = 0; for (const x of p.arr) { body.set(x, at); at += x.length; }
+      const len = new DataView(body.buffer).getUint32(0);
+      let m; try { m = JSON.parse(dec.decode(body.subarray(4, 4 + len))); } catch { return; }
+      m.bin = body.slice(4 + len);
+      onMessage(m);
+    }
     dc.bufferedAmountLowThreshold = 256 * 1024;
     const imgsLeft = () => q.some((x) => x.kind === "img");
     function wake() { if (!imgsLeft() && waiters.length) { const w = waiters; waiters = []; for (const f of w) f(); } }
@@ -194,11 +228,13 @@ const RtcLink = (() => {
       finally { pumping = false; if (dc.readyState !== "open") { q = []; } wake(); }
     }
     function send(m, opt) {
-      const kind = opt && opt.kind === "img" ? "img" : "ctl";
+      const bin = opt && opt.bin;
+      const kind = bin || (opt && opt.kind === "img") ? "img" : "ctl";
       const s = typeof m === "string" ? m : JSON.stringify(m);
       if (dc.readyState !== "open") return false;
       let chunks;
-      if (s.length <= CHUNK) chunks = [s];
+      if (bin) chunks = binChunks(m, bin);
+      else if (s.length <= CHUNK) chunks = [s];
       else {
         const id = ++seq, n = Math.ceil(s.length / CHUNK);
         chunks = [];
@@ -227,7 +263,7 @@ const RtcLink = (() => {
     dc.addEventListener("close", () => { q = []; wake(); });
     dc.addEventListener("message", (e) => {
       let s = e.data;
-      if (typeof s !== "string") return;
+      if (typeof s !== "string") { if (s instanceof ArrayBuffer) gotBin(new Uint8Array(s)); return; }
       if (s.charCodeAt(0) === 1) {
         const a = s.indexOf("|"), b = s.indexOf("|", a + 1), c = s.indexOf("|", b + 1);
         const id = s.slice(1, a), i = +s.slice(a + 1, b), n = +s.slice(b + 1, c);
